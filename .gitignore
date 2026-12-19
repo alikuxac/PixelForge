@@ -1,0 +1,13 @@
+# Build output
+target/
+/dist/
+
+# Editor runtime state
+.superpowers/
+
+# Logs generated during development/testing
+*.log
+
+# Editor-specific temp/config
+.codex_edit.py
+.codex_patch.diff

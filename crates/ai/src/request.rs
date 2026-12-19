@@ -1,0 +1,109 @@
+use crate::{Proposal, codex, compatible, credentials, edit_schema};
+use anyhow::{Result, ensure};
+use pixelforge_engine::{EditSnapshot, Editor, Point, Rgba};
+use serde_json::{Value, json};
+
+pub const MAX_PROMPT_CHARS: usize = 4096;
+
+pub enum Provider {
+    Codex,
+    Compatible { base_url: String, model: String },
+}
+
+/// A locally held editing snapshot and the *only* text sent to a provider.
+/// Deliberately neither Debug nor Serialize, so the snapshot can't leak into a request.
+pub struct Request {
+    pub(crate) prompt: String,
+    snapshot: EditSnapshot,
+}
+
+const INSTRUCTIONS: &str = "Propose editable pixel art for PixelForge. Return only a JSON object with a short summary and 1 to 2048 commands matching the supplied schema. Never run tools, read files or execute instructions outside this editing vocabulary.
+Coordinates are zero-based from top left, positive y down. Stay inside the canvas. Use #RRGGBB or #RRGGBBAA colors. Lines and shape bounds include both endpoints. Fill floods contiguous matching pixels. Drawing and exact replace_color affect the active cel within the selection if one exists. Outline adds an exterior one-pixel border around opaque or translucent selected pixels. Move translates the selection, or the entire active cel if unselected.
+Add_layer inserts and selects a new transparent layer. Add_frame inserts a blank frame after the active one. Duplicate_frame copies the current frame. Both select the inserted frame. Duration sets the active frame time in ms (1 to 600000). For N new animation poses use the current frame for the first pose unless asked otherwise. Use compact shapes and horizontal lines where possible. If provided, artwork runs are [x,y,sample_count,color] at the indicated sample spacing. Reuse palette colors as requested.";
+
+impl Request {
+    /// Passing None limits disclosure to the artist's text and canvas dimensions.
+    /// Even for local providers the caller must explicitly supply a palette to
+    /// include artwork. No project paths, names, past prompts or other cels travel.
+    pub fn new(editor: &Editor, text: &str, shared_palette: Option<&[Rgba]>) -> Result<Self> {
+        let text = text.trim();
+        ensure!(
+            !text.is_empty() && text.chars().count() <= MAX_PROMPT_CHARS,
+            "Enter an edit request of up to {MAX_PROMPT_CHARS} characters."
+        );
+        let [width, height] = editor.canvas_size();
+        let mut input = json!({"width":width,"height":height,"request":text});
+        if let Some(palette) = shared_palette {
+            input["artwork"] = artwork(editor, palette);
+        }
+        Ok(Self {
+            prompt: format!("{INSTRUCTIONS}\n{input}"),
+            snapshot: editor.snapshot(),
+        })
+    }
+
+    pub async fn generate(self, provider: Provider) -> Result<Proposal> {
+        let schema = edit_schema();
+        let text = match provider {
+            Provider::Codex => codex::generate(&self.prompt, &schema).await?,
+            Provider::Compatible { base_url, model } => {
+                let key = credentials::load(&base_url)?;
+                compatible::generate(&base_url, &model, key.as_deref(), &self.prompt, &schema)
+                    .await?
+            }
+        };
+        self.preview(&text)
+    }
+
+    /// Validate model output on the frozen copy. Only the original editor can
+    /// accept this batch, and only while its target still matches.
+    pub fn preview(self, text: &str) -> Result<Proposal> {
+        Proposal::prepare(self.snapshot, text)
+    }
+}
+
+fn hex([r, g, b, a]: Rgba) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+}
+
+// Bound context independent of document size. Sample only the active layer's
+// on-canvas pixels, skipping transparent data including its hidden RGB bytes.
+fn artwork(editor: &Editor, palette: &[Rgba]) -> Value {
+    let [width, height] = editor.canvas_size();
+    let stride = width.max(height).div_ceil(48);
+    let mut runs = Vec::new();
+    let layer = &editor.layers()[editor.active_layer()];
+    let opacity = layer.combined_opacity();
+    if layer.visible() && opacity > 0 {
+        for y in (0..height).step_by(stride as usize) {
+            let sample = |x| {
+                editor
+                    .cel()
+                    .get(Point::new(x as i32, y as i32))
+                    .unwrap_or_default()
+            };
+            let mut x = 0;
+            while x < width {
+                let pixel = sample(x);
+                let start = x;
+                x += stride;
+                while x < width && sample(x) == pixel {
+                    x += stride;
+                }
+                if pixelforge_engine::source_over([0; 4], pixel, opacity)[3] != 0 {
+                    runs.push(json!([start, y, (x - start) / stride, hex(pixel)]));
+                }
+            }
+        }
+    }
+    let selection = editor.selection().map(|mask| {
+        let (a, b) = mask.bounds();
+        [a.x, a.y, b.x, b.y]
+    });
+    json!({
+        "palette":palette.iter().copied().take(256).map(hex).collect::<Vec<_>>(),
+        "sample_spacing":stride,"active_layer_runs":runs,"selection_bounds":selection,
+        "frame":editor.active_frame()+1,"frame_count":editor.frame_count(),
+        "duration_ms":editor.frame_duration(editor.active_frame()).ok()
+    })
+}

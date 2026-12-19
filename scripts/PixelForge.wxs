@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?if $(sys.BUILDARCH) = x64 ?>
+    <?define ProgramFiles = ProgramFiles64Folder ?>
+  <?else?>
+    <?define ProgramFiles = ProgramFilesFolder ?>
+  <?endif?>
+  <Product Id="*" Name="$(var.ProductName)" Language="1033" Version="$(var.Version)"
+           Manufacturer="PixelForge" UpgradeCode="$(var.UpgradeCode)">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+    <!-- Switching architectures at the same version replaces the existing install. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of PixelForge is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="PixelForge.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="PixelForge.ico" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+      <!-- The package has third-party notices and no separate EULA. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10">NOT Installed</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="10">1</Publish>
+    </UI>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="$(var.ProgramFiles)">
+        <Directory Id="INSTALLDIR" Name="$(var.InstallDirectory)" />
+      </Directory>
+    </Directory>
+    <ComponentGroup Id="Application" Directory="INSTALLDIR" Source="$(var.Payload)">
+      <Component Id="Editor" Guid="*">
+        <File Id="EditorExe" Name="pixelforge.exe" KeyPath="yes">
+          <Shortcut Id="StartMenu" Name="$(var.ProductName)" Directory="ProgramMenuFolder"
+                    Advertise="yes" WorkingDirectory="INSTALLDIR" Icon="PixelForge.ico" />
+        </File>
+      </Component>
+      <Component Id="Bridge" Guid="*"><File Id="pixelforge_mcp.exe" Name="pixelforge-mcp.exe" /></Component>
+      <Component Id="Readme" Guid="*"><File Name="README.md" /></Component>
+      <Component Id="Notices" Guid="*"><File Name="THIRD-PARTY-NOTICES.txt" /></Component>
+      <?ifdef IncludeRustDocs ?>
+        <Component Id="RustNotices" Guid="*"><File Name="COPYRIGHT-library.html" /></Component>
+      <?endif?>
+    </ComponentGroup>
+    <Feature Id="Main" Title="PixelForge" Level="1">
+      <ComponentGroupRef Id="Application" />
+    </Feature>
+  </Product>
+</Wix>

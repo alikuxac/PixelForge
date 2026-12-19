@@ -1,0 +1,243 @@
+name: Build desktop packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Build channel
+        type: choice
+        options:
+          - development
+          - stable
+        default: development
+        required: true
+  push:
+    branches:
+      - dev
+      - master
+    tags:
+      - 'v*'
+
+env:
+  PIXELFORGE_CHANNEL: ${{ (github.ref_name == 'master' || (github.ref_type == 'tag' && !contains(github.ref_name, '-beta'))) && 'stable' || 'development' }}
+  PIXELFORGE_BUILD_COMMIT: ${{ github.sha }}
+
+concurrency:
+  group: desktop-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            arch: x64
+          - name: windows-x86
+            runner: windows-2025
+            target: i686-pc-windows-msvc
+            arch: x86
+          - name: macos-arm64
+            runner: macos-26
+            target: aarch64-apple-darwin
+          - name: macos-x64
+            runner: macos-26-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Require stable builds to come from master
+        if: env.PIXELFORGE_CHANNEL == 'stable'
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/master
+          if ($LASTEXITCODE) { throw 'Stable builds must use a commit from master.' }
+      - name: Check the release tag against Cargo
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |-
+          $metadata = cargo metadata --locked --offline --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq pixelforge).version
+          if (!$version -or $env:GITHUB_REF_NAME -cne "v$version") { throw "Expected tag v$version" }
+      - name: Check tag format for beta prereleases
+        if: github.ref_type == 'tag' && contains(github.ref_name, '-beta')
+        shell: pwsh
+        run: |-
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+-beta\.\d+$') { throw 'Beta tags must look like v0.0.1-beta.1' }
+      - name: Prepare Rust
+        run: |-
+          rustup target add ${{ matrix.target }}
+          rustup component add rust-docs
+      - name: Test the target architecture
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
+      - name: Test the retained built-in AI source
+        run: cargo test --workspace --all-features --locked --target ${{ matrix.target }}
+      - name: Build portable ZIP and MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/Package-Windows.ps1 -Architecture ${{ matrix.arch }} -Channel ${{ env.PIXELFORGE_CHANNEL }}
+      - name: Build app ZIP and PKG
+        if: runner.os == 'macOS'
+        shell: pwsh
+        run: ./scripts/Package-macOS.ps1 -Channel ${{ env.PIXELFORGE_CHANNEL }}
+      - name: Check the installed Mac app on the disposable runner
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |-
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = Get-Item dist/PixelForge-*.pkg
+          $app = if ($env:PIXELFORGE_CHANNEL -eq 'stable') { '/Applications/PixelForge.app' } else { '/Applications/PixelForge Development.app' }
+          if (Test-Path -LiteralPath $app) { throw 'PixelForge already installed.' }
+          sudo /usr/sbin/installer -pkg $package.FullName -target /
+          codesign --verify --deep --strict $app
+          ./scripts/Test-Portable.ps1 -AppBundle $app -ExpectedVersion $package.BaseName.Split('-')[1] -Channel $env:PIXELFORGE_CHANNEL
+      - name: Upload checked packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: PixelForge-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-install:
+    name: Check MSI installation and architecture replacement
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: PixelForge-windows-*
+          path: packages
+      - name: Install, upgrade repeatedly at the same version and uninstall
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |-
+          function Invoke-PixelForgeMsi([string]$Operation, [string]$File) {
+              $argsList = @($Operation, ('"' + $File + '"'), '/quiet', '/norestart')
+              $result = Start-Process msiexec.exe -ArgumentList $argsList -Wait -PassThru -WindowStyle Hidden
+              if ($result.ExitCode) { throw "MSI $Operation failed with code $($result.ExitCode)" }
+          }
+          $productName = if ($env:PIXELFORGE_CHANNEL -eq 'stable') { 'PixelForge' } else { 'PixelForge Development' }
+          $dirs = @{ x86 = "${env:ProgramFiles(x86)}/$productName"; x64 = "$env:ProgramFiles/$productName" }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) "$productName.lnk"
+          if (Test-Path -LiteralPath ($dirs.x86, $dirs.x64, $shortcut) | Where-Object { $_ }) { throw 'PixelForge already installed.' }
+          foreach ($arch in 'x86','x64') {
+              $msi = Get-Item "packages/PixelForge-windows-$arch/PixelForge-*-windows-$arch.msi"
+              Invoke-PixelForgeMsi '/i' $msi.FullName
+              if (!(Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing.' }
+              ./scripts/Test-Portable.ps1 -InstalledDirectory $dirs[$arch] -Architecture $arch -ExpectedVersion $msi.BaseName.Split('-')[1] -Channel $env:PIXELFORGE_CHANNEL
+          }
+          if (Test-Path -LiteralPath "$($dirs.x86)/pixelforge.exe") { throw 'Previous architecture still present.' }
+          $upgrade = Join-Path $env:RUNNER_TEMP 'PixelForge-next-build.msi'
+          Copy-Item -LiteralPath $msi.FullName -Destination $upgrade
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $database = $installer.OpenDatabase($upgrade, 1)
+          $productCode = '{' + [guid]::NewGuid().ToString().ToUpperInvariant() + '}'
+          $view = $database.OpenView("UPDATE Property SET Value = '$productCode' WHERE Property = 'ProductCode'")
+          $view.Execute()
+          $view.Close()
+          $summary = $database.SummaryInformation(1)
+          $summary.Property(9) = '{' + [guid]::NewGuid().ToString().ToUpperInvariant() + '}'
+          $summary.Persist()
+          $database.Commit()
+          $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary)
+          $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+          $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
+          $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+          Invoke-PixelForgeMsi '/i' $upgrade
+          ./scripts/Test-Portable.ps1 -InstalledDirectory $dirs.x64 -Architecture x64 -ExpectedVersion $msi.BaseName.Split('-')[1] -Channel $env:PIXELFORGE_CHANNEL
+          Invoke-PixelForgeMsi '/x' $upgrade
+          foreach ($path in $shortcut, "$($dirs.x64)/pixelforge.exe", "$($dirs.x64)/pixelforge-mcp.exe") {
+              if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
+          }
+
+  publish:
+    name: Publish checked desktop releases
+    needs: [package, windows-install]
+    if: always() && needs.package.result == 'success' && (needs.windows-install.result == 'success' || needs.windows-install.result == 'skipped') && (github.ref_type == 'tag' || github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && inputs.channel != 'stable'))
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: PixelForge-*
+          path: packages
+      - name: Stage all architectures and publish atomically from a draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |-
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $beta = $env:PIXELFORGE_CHANNEL -eq 'development'
+          $commit = $env:PIXELFORGE_BUILD_COMMIT
+          if ($beta) {
+              $headCommit = gh api "repos/$env:GH_REPO/branches/dev" --jq '.commit.sha'
+              if ($headCommit -cne $commit) { Write-Output 'A newer development commit is building; skipping this release.'; exit 0 }
+          }
+          $metadata = cargo metadata --locked --offline --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq pixelforge).version
+          if (!$version) { throw 'Missing app version.' }
+          $suffix = if ($beta) { '-development' } else { '' }
+          $tag = $env:GITHUB_REF_NAME
+          if (!$beta -and $tag -cne "v$version") { throw 'Stable tag must match app version v$version.' }
+          if ($beta -and $tag -notmatch '^v\d+\.\d+\.\d+-beta\.\d+$') { throw 'Beta tag must look like v0.0.1-beta.1.' }
+          $releaseDirectory = Join-Path $env:RUNNER_TEMP ('release-' + [guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $releaseDirectory
+          foreach ($platform in 'windows-x64','windows-x86','macos-arm64','macos-x64') {
+              $extension = if ($platform.StartsWith('windows-')) { 'msi' } else { 'pkg' }
+              foreach ($kind in 'zip',$extension) {
+                  $file = "packages/PixelForge-$platform/PixelForge-$version$suffix-$platform.$kind"
+                  if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing checked package: $file" }
+                  Copy-Item -LiteralPath $file -Destination $releaseDirectory
+              }
+          }
+          Copy-Item -LiteralPath "packages/PixelForge-windows-x64/PixelForge-$version$suffix-source.zip" -Destination $releaseDirectory
+          $assets = @(Get-ChildItem -LiteralPath $releaseDirectory -File | Sort-Object Name)
+          $sums = foreach ($asset in $assets) {
+              $hash = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $($asset.Name)"
+          }
+          $sumsName = if ($beta) { 'SHA256SUMS-development.txt' } else { 'SHA256SUMS.txt' }
+          $sumsPath = Join-Path $releaseDirectory $sumsName
+          $sums | Set-Content -LiteralPath $sumsPath -Encoding ascii
+          $assetPaths = @($assets.FullName) + @($sumsPath)
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $title = if ($beta) { "PixelForge $version Beta (Dev) - $($commit.Substring(0,7))" } else { "PixelForge $version" }
+          $description = if ($beta) {
+              "Build from development commit $commit. Beta (Dev) builds may contain bugs. Please submit an issue in the repository's Issues tab: https://github.com/$env:GH_REPO/issues"
+          } else { "Stable build from master commit $commit." }
+          @($description, '', 'In PixelForge: Help -> Check for Updates -> choose Stable or Beta (Dev) -> Check now -> Download update -> Restart and update. No uninstall is required; projects and settings are kept.', '', "Verify manual downloads against $sumsName.") | Set-Content -LiteralPath $notes -Encoding utf8
+          $PSNativeCommandUseErrorActionPreference = $false
+          $existingJson = gh release view $tag --json isDraft,targetCommitish 2>$null
+          $exists = $LASTEXITCODE -eq 0
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($exists) {
+              $existing = $existingJson | ConvertFrom-Json
+              if (!$existing.isDraft) { Write-Output "Release $tag already published."; exit 0 }
+              if ($existing.targetCommitish -cne $commit) { throw 'Existing draft points to a different commit.' }
+              gh release upload $tag @assetPaths --clobber
+          } else {
+              $flags = @(if ($beta) { '--prerelease'; '--latest=false' } else { '--latest' })
+              gh release create $tag @assetPaths --draft --target $commit --title $title --notes-file $notes @flags
+          }
+          $flags = @(if ($beta) { '--prerelease'; '--latest=false' } else { '--latest' })
+          if ($beta) {
+              $headCommit = gh api "repos/$env:GH_REPO/branches/dev" --jq '.commit.sha'
+              if ($headCommit -cne $commit) { Write-Output 'A newer development commit exists; keeping this draft unpublished.'; exit 0 }
+          }
+          gh release edit $tag --draft=false --title $title --notes-file $notes @flags

@@ -1,0 +1,167 @@
+# PixelForge 0.0.1
+
+Pixel-art editor for Windows and macOS. Draw, animate, save layered `.pxf` projects and export PNG, sprite sheets and animated GIFs — offline, no install of Rust or sign-in required. Connect an external AI assistant through MCP sharing when you choose to share a document.
+
+**Heads up: every `0.x.x` release is beta.** Features can break between versions with no warning. Nothing is stable until `1.0.0`.
+
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![dev: 0.0.1 beta](https://img.shields.io/badge/dev-0.0.1%20beta-blue)](https://github.com/alikuxac/PixelForge/tree/dev)
+[![master: 0.0.1 stable](https://img.shields.io/badge/master-0.0.1%20stable-green)](https://github.com/alikuxac/PixelForge/tree/master)
+
+## Install
+
+Download from the [Releases page](https://github.com/alikuxac/PixelForge/releases):
+
+| Platform | Installer | Portable |
+|---|---|---|
+| Windows 64-bit | `.msi` | `.zip` |
+| Windows 32-bit | `.msi` | `.zip` |
+| macOS Apple silicon | `.pkg` | `.zip` |
+| macOS Intel | `.pkg` | `.zip` |
+
+Development packages add `-development` to the filename and install as **PixelForge Development** alongside stable **PixelForge**.
+
+On Windows, run the MSI to install for all users, or extract the ZIP and open `pixelforge.exe`. On macOS, the PKG installs to `/Applications`; extract the ZIP for a portable copy.
+
+Installers are unsigned. Verify the SHA-256 digest against the release checksum before installing.
+
+### Installer vs portable
+
+**Installer (`.msi` / `.pkg`)** — installs the app system-wide with a Start menu entry (Windows) or `/Applications` (macOS). Good if you want PixelForge to feel like a normal installed app. Windows MSI upgrades keep your channel identity and accept successive builds at the same app version without uninstalling.
+
+**Portable ZIP** — extract anywhere (a folder, a USB drive) and run `pixelforge.exe` directly. No installation, no system changes. Good for testing, trying both channels side by side, or running from a removable drive. Windows portable updates replace app files in place and roll back if a replacement fails.
+
+**Development vs stable** — Dev packages carry `-development` in the filename and install as **PixelForge Development**, so they can sit next to stable **PixelForge** without conflict. Stable packages use the plain name and install as **PixelForge**.
+
+Installers are unsigned. Verify the SHA-256 digest against the release checksum before installing.
+
+## Start drawing
+
+Tool icons and selection controls are on the left, colors and layers on the right. Grid, mirror and zoom controls sit above the canvas; the timeline is below it.
+
+| Action | Controls |
+|---|---|
+| Draw / erase / fill | `P` Pencil, `E` Eraser, `B` Bucket |
+| Draw a shape | Drag with `L` Line, `R` Rectangle, `O` Ellipse |
+| Mirror strokes | `Mirror X`, `Mirror Y` (both for four-way symmetry) |
+| Sample / swap colors | `I` Picker, `X` swap |
+| Zoom / pan | Wheel or `+` / `−`; middle-drag or `Space` + left-drag; `Home` fits canvas |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
+| Select all / deselect | `Ctrl+A` / `Ctrl+D` |
+| Add layer / frame | `Ctrl+Shift+N` / `F` |
+| Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
+| Export PNG | `Ctrl+E` |
+| Hide / restore panels | `F4` |
+
+On macOS, use `Cmd` where this guide shows `Ctrl`.
+
+## MCP sharing
+
+Open **MCP** and click **Share this document** to let local MCP clients inspect the current document and propose edits. Sharing starts off and is opt-in. Clients can propose edits, but only you can Accept or Reject them in the MCP panel — unless you enable **Auto-accept proposals** for AI agent drawing sessions.
+
+### Streamable HTTP
+
+Leave **Stdio bridge only** unchecked. PixelForge starts a localhost-only HTTP server on a free port (default `4417`) with a per-session bearer token. Copy the URL and token into a trusted local MCP client.
+
+### Stdio bridge
+
+Check **Stdio bridge only** to use the local named pipe / Unix socket instead. `pixelforge-mcp.exe` ships next to the editor (inside `PixelForge.app/Contents/MacOS/` on macOS).
+
+```
+codex mcp add pixelforge -- "C:\path\to\pixelforge-mcp.exe"
+```
+
+## Recover unsaved work
+
+PixelForge snapshots unsaved edits every 15 seconds to a local recovery folder. After an interruption, relaunch and choose **Recover** to open an untitled copy, or **Discard recovery file** to remove it.
+
+## File formats
+
+PixelForge opens and imports Pixelorama `.pxo` projects (PXO versions 7 and 8), preserving editable RGBA layers, animation timing and off-canvas pixels. It saves projects natively as `.pxf` and exports PNG, sprite sheets and animated GIF.
+
+## Build from source
+
+Requires Rust 1.89+ and the workspace `Cargo.lock`:
+
+```powershell
+cargo run --locked -p pixelforge
+```
+
+Run checks:
+
+```powershell
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --workspace --locked
+```
+
+Packaging scripts are in `scripts/`. Use `-Channel development` for beta builds and `-Channel stable` for stable releases:
+
+```powershell
+.\scripts\Package-Windows.ps1 -Architecture both -Channel development
+```
+
+## Branches and releases
+
+- **`dev`** — beta builds. Every green push publishes an immutable Beta (Dev) prerelease tagged `beta-<commit-SHA>`.
+- **`master`** — stable builds. Matching `v*` tags publish stable releases.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, branch model and release process. See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards and [SECURITY.md](SECURITY.md) for vulnerability reporting.
+
+## Built-in AI assistant (deferred)
+
+The built-in AI assistant is **on hold** and excluded from default builds. Default packages do not include model discovery or provider integrations. The toolbar shows an inactive **AI · Coming soon** control; MCP sharing works independently of the assistant.
+
+When development resumes, artists will be able to request natural-language edits such as:
+
+- "Draw a 16×16 healing potion using my current palette."
+- "Create four frames of a flickering campfire."
+- "Add a one-pixel dark outline around the selected sprite."
+- "Replace the blue colors with a sunset palette."
+
+Proposed edits are validated before applying and each accepted batch applies as one undoable edit. Providers connect through the Codex CLI app server or OpenAI-compatible endpoints. Credentials (API URL, model, key) are saved separately and can be forgotten at any time.
+
+## Technical notes
+
+- **Language:** Rust 2024 edition
+- **Desktop interface:** egui and eframe
+- **Rendering:** wgpu (DirectX 12 on Windows, Metal on macOS), nearest-neighbor sampling
+- **Pixel engine:** custom Rust RGBA buffers and integer drawing algorithms
+- **Async:** Tokio
+- **MCP:** official Rust MCP SDK (`rmcp`), same six tools over Streamable HTTP (localhost, default port `4417`) or stdio bridge
+- **Project storage:** versioned ZIP archive with JSON metadata and lossless pixel data
+
+External MCP clients manage their own providers and can forward shared artwork. PixelForge warns the artist before sharing; the deferred assistant keeps its own credential storage separate.
+
+## Packaging and releases
+
+- **`dev`** — beta builds. Every green push publishes an immutable Beta (Dev) prerelease tagged `beta-<commit-SHA>`.
+- **`master`** — stable builds. Matching `v*` tags publish stable releases.
+- **Windows:** `scripts/Package-Windows.ps1 -Architecture both` builds x64 and x86 portable ZIPs, unsigned MSI installers and a source ZIP. Dev packages install as **PixelForge Development** alongside stable **PixelForge**.
+- **macOS:** `scripts/Package-macOS.ps1` builds a portable ZIP and an unsigned PKG for the host architecture. Developer ID signing and notarization are pending.
+- **Updates:** **Help → Check for Updates…** remembers Stable or Beta (Dev), checks GitHub on request, verifies SHA-256, and offers to download, save artwork, apply after exit and relaunch.
+
+Packaging runs manually and on version tags. Installers are unsigned — verify the SHA-256 digest against the release checksum before installing.
+
+## Roadmap
+
+PixelForge is at `0.0.1`. Everything here is subject to change before `1.0.0`.
+
+| Area | Planned |
+|---|---|
+| Core editor | Drawing, eraser, bucket, eyedropper, lines/shapes, zoom/pan/grid/mirror, selections, layers, animation frames/timing/tags, HSV/RGBA colors, undo/redo, recovery |
+| Import / export | PXO import, PNG import, PNG/sprite sheet/GIF export, native `.pxf` save |
+| Custom export | Output size/scale, canvas crop, background color, frame range and naming for PNG, sprite sheet and GIF (like Pixelorama) |
+| Animation | Multiple frames, per-frame duration (ms), onion skin preview, tags/loops, playback controls, sprite sheet and GIF export |
+| MCP sharing | Streamable HTTP (localhost, default `4417`) + stdio bridge, six tools, opt-in per document, proposals wait for review |
+| Auto-accept proposals | Apply AI/agent edits without manual Accept/Reject (toggle in MCP panel) |
+| Deferred / not yet | Built-in AI assistant, provider credentials, model discovery, agent profile import |
+
+The full roadmap with acceptance checks lives in [PLAN.md](PLAN.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,11 @@
+[package]
+name = "mcpclient"
+version = "0.0.1"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+pixelforge-mcp = { path = "../crates/mcp" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }

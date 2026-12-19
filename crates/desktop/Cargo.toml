@@ -1,0 +1,46 @@
+[package]
+name = "pixelforge"
+repository = "https://github.com/alikuxac/PixelForge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+builtin-ai = ["pixelforge-ai/providers"]
+
+[dependencies]
+pixelforge-ai.workspace = true
+pixelforge-mcp.workspace = true
+base64 = "0.22"
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+semver = "1"
+sha2 = "0.11"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+tokio.workspace = true
+pixelforge-engine.workspace = true
+pixelforge-formats.workspace = true
+rfd = "0.15"
+pixelforge-renderer.workspace = true
+eframe.workspace = true
+# Unify the platform graphics backends with eframe's wgpu dependency.
+wgpu.workspace = true
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1.18"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.21.3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Drive eframe events while Windows suppresses paints for a hidden editor.
+winit = { version = "0.30", default-features = false }
