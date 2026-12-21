@@ -64,6 +64,7 @@ pub enum Icon {
     FlipY,
     RotateLeft,
     RotateRight,
+    Tile,
 }
 
 impl Icon {
@@ -153,12 +154,40 @@ impl Icon {
                 }
                 block(14, 14, 5, 5);
             }
+            Tool(T::EllipseSelect) => {
+                painter.add(Shape::ellipse_stroke(center, vec2(8., 6.) * scale, stroke));
+                for n in [2, 8, 14] {
+                    line(&[(n, 2), (n + 3, 2)]);
+                    line(&[(n, 18), (n + 3, 18)]);
+                }
+            }
+            Tool(T::Lasso) => {
+                line(&[
+                    (4, 16),
+                    (3, 9),
+                    (6, 4),
+                    (12, 3),
+                    (17, 7),
+                    (16, 13),
+                    (10, 16),
+                    (6, 15),
+                ]);
+                line(&[(6, 15), (7, 18)]);
+                block(6, 16, 3, 3);
+            }
             Tool(T::Wand) => {
                 line(&[(2, 16), (10, 8), (12, 10), (4, 18), (2, 16)]);
                 block(13, 1, 2, 8);
                 block(10, 4, 8, 2);
                 block(5, 4, 2, 2);
                 block(15, 12, 3, 3);
+            }
+            Tool(T::Crop) => {
+                line(&[(3, 3), (3, 17), (17, 17)]);
+                line(&[(7, 7), (7, 13), (13, 13)]);
+                line(&[(17, 3), (17, 7)]);
+                line(&[(13, 3), (17, 3)]);
+                block(7, 7, 6, 6);
             }
             Tool(T::Move) => {
                 line(&[(2, 10), (18, 10)]);
@@ -197,6 +226,12 @@ impl Icon {
                 if matches!(self, RotateLeft | RotateRight) {
                     block(9, 1, 5, 5);
                 }
+            }
+            Tile => {
+                outline(2, 2, 7, 7);
+                outline(11, 2, 7, 7);
+                outline(2, 11, 7, 7);
+                outline(11, 11, 7, 7);
             }
             Grid => {
                 outline(2, 2, 16, 16);

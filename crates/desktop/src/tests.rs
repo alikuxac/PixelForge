@@ -4,6 +4,7 @@ use egui::{
     PointerButton::{self, Primary, Secondary},
     Pos2, Rect, Shape, vec2,
 };
+use pixelforge_engine::BlendMode;
 
 pub(super) fn frame(
     app: &mut PixelForgeApp,
@@ -823,4 +824,759 @@ fn cel_menu_pauses_playback_and_drag_affects_only_the_chosen_frame() {
         app.history(false);
         assert_eq!(app.layer().cel_opacity(), 255);
     }
+}
+
+#[test]
+fn crop_tool_drag_then_enter_applies_and_escape_cancels() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.tools[0] = Tool::Crop;
+    app.begin(Primary, Point::new(2, 2));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(5, 4)));
+    assert_eq!(
+        app.gesture.as_ref().unwrap().crop_region(),
+        Some(CropRegion {
+            origin: Point::new(2, 2),
+            width: 4,
+            height: 3
+        })
+    );
+    app.finish();
+    assert_eq!(app.crop.unwrap().width, 4);
+    assert_eq!(app.editor.canvas_size(), [8, 8]);
+    assert_eq!(app.editor.revision(), 0);
+
+    // Escape cancels without touching the document.
+    let ctx = egui::Context::default();
+    app.shortcut(Key::Escape, Modifiers::NONE, &ctx);
+    assert!(app.crop.is_none());
+    assert_eq!(app.editor.canvas_size(), [8, 8]);
+    assert_eq!(app.editor.revision(), 0);
+
+    // Enter applies the pending region once and refits the view.
+    app.begin(Primary, Point::new(2, 2));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(5, 4)));
+    app.finish();
+    app.shortcut(Key::Enter, Modifiers::NONE, &ctx);
+    assert_eq!(app.editor.canvas_size(), [4, 3]);
+    assert_eq!(app.size, [4, 3]);
+    assert!(app.crop.is_none());
+    assert!(app.view.fit);
+    assert_eq!(app.editor.revision(), 1);
+
+    // Undo restores the canvas and the status bar size.
+    app.history(false);
+    assert_eq!(app.editor.canvas_size(), [8, 8]);
+    assert_eq!(app.size, [8, 8]);
+}
+
+#[test]
+fn crop_applies_across_locked_and_hidden_layers() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.apply(Edit::SetLocked(true));
+    app.apply(Edit::SetVisible(false));
+    app.tools[0] = Tool::Crop;
+    app.begin(Primary, Point::new(1, 1));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(3, 3)));
+    app.finish();
+    assert!(app.crop.is_some());
+    app.apply_crop();
+    assert_eq!(app.editor.canvas_size(), [3, 3]);
+    assert_eq!(app.editor.revision(), 3);
+}
+
+#[test]
+fn copy_cut_paste_shortcuts_move_selected_pixels_and_undo_as_one_step() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.tools[0] = Tool::Pencil;
+    app.colors.set(0, [255, 0, 0, 255]);
+    app.begin(Primary, Point::new(1, 1));
+    app.finish();
+    app.select(Some(
+        Selection::rectangle(Point::new(1, 1), Point::new(1, 1)).unwrap(),
+    ));
+    let revision = app.editor.revision();
+
+    // Ctrl+C copies without touching the document.
+    app.shortcut(Key::C, Modifiers::COMMAND, &ctx);
+    assert!(app.clipboard.is_some());
+    assert_eq!(app.editor.revision(), revision);
+
+    // Ctrl+X clears the pixel but keeps the selection for the paste.
+    app.shortcut(Key::X, Modifiers::COMMAND, &ctx);
+    assert_eq!(app.editor.cel().get(Point::new(1, 1)), Some([0; 4]));
+    assert!(app.editor.selection().is_some());
+    assert_eq!(app.editor.revision(), revision + 1);
+
+    // Ctrl+V puts it back in place and selects what it wrote.
+    app.shortcut(Key::V, Modifiers::COMMAND, &ctx);
+    assert_eq!(
+        app.editor.cel().get(Point::new(1, 1)),
+        Some([255, 0, 0, 255])
+    );
+    assert_eq!(app.editor.revision(), revision + 2);
+    assert_eq!(app.editor.selection().unwrap().bounds().0, Point::new(1, 1));
+
+    // Undo removes the paste, then restores the cut pixel.
+    app.history(false);
+    assert_eq!(app.editor.cel().get(Point::new(1, 1)), Some([0; 4]));
+    app.history(false);
+    assert_eq!(
+        app.editor.cel().get(Point::new(1, 1)),
+        Some([255, 0, 0, 255])
+    );
+}
+
+#[test]
+fn paste_without_a_selection_or_clipboard_reports_status_and_changes_nothing() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    let revision = app.editor.revision();
+    app.shortcut(Key::C, Modifiers::COMMAND, &ctx);
+    assert!(app.clipboard.is_none());
+    assert_eq!(app.status, "Select pixels to copy");
+    app.shortcut(Key::V, Modifiers::COMMAND, &ctx);
+    assert_eq!(app.status, "Clipboard is empty");
+    assert_eq!(app.editor.revision(), revision);
+}
+
+#[test]
+fn paste_pulls_an_out_of_bounds_clipboard_back_onto_the_canvas() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.colors.set(0, [0, 255, 0, 255]);
+    app.begin(Primary, Point::new(6, 6));
+    app.finish();
+    app.select(Some(
+        Selection::rectangle(Point::new(6, 6), Point::new(6, 6)).unwrap(),
+    ));
+    app.shortcut(Key::C, Modifiers::COMMAND, &ctx);
+
+    // Shrink the canvas so the copied origin lies outside it.
+    app.apply(Edit::Crop {
+        origin: Point::new(0, 0),
+        width: 4,
+        height: 4,
+    });
+    app.shortcut(Key::V, Modifiers::COMMAND, &ctx);
+    assert_eq!(
+        app.editor.cel().get(Point::new(3, 3)),
+        Some([0, 255, 0, 255])
+    );
+    assert_eq!(app.editor.selection().unwrap().bounds().0, Point::new(3, 3));
+}
+
+#[test]
+fn ellipse_select_and_lasso_tools_set_masks_from_a_drag() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.tools[0] = Tool::EllipseSelect;
+    app.begin(Primary, Point::new(1, 1));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(5, 5)));
+    let preview = app.gesture.as_ref().unwrap().marquee().unwrap();
+    assert_eq!(preview.bounds(), (Point::new(1, 1), Point::new(5, 5)));
+    assert!(!preview.contains(Point::new(1, 1)));
+    assert!(preview.contains(Point::new(3, 3)));
+    app.finish();
+    assert_eq!(
+        app.editor.selection().unwrap().bounds(),
+        (Point::new(1, 1), Point::new(5, 5))
+    );
+    assert_eq!(app.status, "Selection active");
+
+    // Lasso: a three-point loop selects a triangle.
+    app.tools[0] = Tool::Lasso;
+    app.begin(Primary, Point::new(0, 0));
+    {
+        let gesture = app.gesture.as_mut().unwrap();
+        gesture.update(Some(Point::new(4, 0)));
+        gesture.update(Some(Point::new(0, 4)));
+    }
+    app.finish();
+    let mask = app.editor.selection().unwrap();
+    assert_eq!(mask.bounds(), (Point::new(0, 0), Point::new(4, 4)));
+    assert!(mask.contains(Point::new(1, 1)));
+    assert!(!mask.contains(Point::new(4, 4)));
+}
+
+#[test]
+fn lasso_click_without_area_keeps_the_previous_selection() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.select(Some(
+        Selection::rectangle(Point::new(2, 2), Point::new(3, 3)).unwrap(),
+    ));
+    app.tools[0] = Tool::Lasso;
+    app.begin(Primary, Point::new(0, 0));
+    app.finish();
+    assert_eq!(app.status, "Drag a larger area to select");
+    assert_eq!(
+        app.editor.selection().unwrap().bounds(),
+        (Point::new(2, 2), Point::new(3, 3))
+    );
+}
+
+#[test]
+fn ellipse_and_lasso_are_reachable_by_their_shortcuts() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.shortcut(Key::Q, Modifiers::NONE, &ctx);
+    assert_eq!(app.tools[0], Tool::EllipseSelect);
+    app.shortcut(Key::S, Modifiers::NONE, &ctx);
+    assert_eq!(app.tools[0], Tool::Lasso);
+    // Shift assigns the right button instead.
+    app.shortcut(Key::Q, Modifiers::SHIFT, &ctx);
+    assert_eq!(app.tools[1], Tool::EllipseSelect);
+}
+
+#[test]
+fn adjust_color_dialog_applies_every_section_as_one_undo_step() {
+    let mut app = PixelForgeApp::new([4, 4]);
+    app.colors.set(0, [100, 100, 100, 255]);
+    app.begin(Primary, Point::new(0, 0));
+    app.finish();
+    let revision = app.editor.revision();
+    app.apply_color_adjust(files::ColorAdjust {
+        brightness: 50,
+        red: 100,
+        blue: -100,
+        ..Default::default()
+    });
+    assert_eq!(app.editor.revision(), revision + 1);
+    assert_eq!(
+        app.editor.cel().get(Point::new(0, 0)),
+        Some([255, 228, 0, 255])
+    );
+    // One undo reverts both the brightness and the balance change.
+    app.history(false);
+    assert_eq!(
+        app.editor.cel().get(Point::new(0, 0)),
+        Some([100, 100, 100, 255])
+    );
+}
+
+#[test]
+fn adjust_color_dialog_with_defaults_reports_no_changes() {
+    let mut app = PixelForgeApp::new([4, 4]);
+    let revision = app.editor.revision();
+    app.apply_color_adjust(files::ColorAdjust::default());
+    assert_eq!(app.status, "No changes");
+    assert_eq!(app.editor.revision(), revision);
+}
+
+#[test]
+fn adjust_color_dialog_shows_every_section_and_applies_on_click() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    // Dialog labels go through tr(), which falls back to the key until the
+    // global translator is set.
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.colors.set(0, [100, 100, 100, 255]);
+    app.begin(Primary, Point::new(0, 0));
+    app.finish();
+    app.dialog = Some(Dialog::AdjustColor(files::ColorAdjust {
+        brightness: 50,
+        ..Default::default()
+    }));
+    // The modal lays out on the frame after it opens.
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in [
+        "Hue / Saturation",
+        "Brightness / Contrast",
+        "Color Balance",
+        "Brightness",
+        "Contrast",
+        "Red",
+        "Green",
+        "Blue",
+        "Apply",
+    ] {
+        bounds(&output, label);
+    }
+    let apply = bounds(&output, "Apply").center();
+    click(&mut app, &ctx, [1160., 780.], apply);
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        app.editor.cel().get(Point::new(0, 0)),
+        Some([228, 228, 228, 255])
+    );
+}
+
+#[test]
+fn tile_mode_wraps_pointer_input_and_draws_across_edges() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.view.tile = true;
+    app.tools[0] = Tool::Pencil;
+    app.colors.set(0, [255, 0, 0, 255]);
+    // Drag from x=6 to x=10: the last two samples wrap to x=0 and x=1.
+    app.begin(Primary, Point::new(6, 2));
+    {
+        let gesture = app.gesture.as_mut().unwrap();
+        gesture.update(Some(Point::new(7, 2)));
+        gesture.update(Some(Point::new(8, 2)));
+    }
+    app.finish();
+    // Tiled gesture produces a DrawTiled edit, so x=0 is painted via wrap.
+    assert_eq!(
+        app.editor.cel().get(Point::new(6, 2)),
+        Some([255, 0, 0, 255])
+    );
+    assert_eq!(
+        app.editor.cel().get(Point::new(0, 2)),
+        Some([255, 0, 0, 255])
+    );
+}
+
+#[test]
+fn tile_mode_toggles_with_t_and_does_not_touch_the_document() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    let revision = app.editor.revision();
+    assert!(!app.view.tile);
+    app.shortcut(Key::T, Modifiers::NONE, &ctx);
+    assert!(app.view.tile);
+    app.shortcut(Key::T, Modifiers::NONE, &ctx);
+    assert!(!app.view.tile);
+    assert_eq!(app.editor.revision(), revision);
+}
+
+#[test]
+fn reference_image_is_display_only_and_never_dirties_the_document() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    let revision = app.editor.revision();
+    let save_point = app.save_point();
+    app.view.reference = Some(viewport::Reference {
+        cel: Cel::new(4, 4, Point::default()).unwrap(),
+        name: "ref.png".into(),
+        opacity: 0.5,
+        visible: true,
+        texture: None,
+    });
+    assert!(!app.dirty());
+    assert_eq!(app.editor.revision(), revision);
+    assert_eq!(app.save_point(), save_point);
+    app.view.reference = None;
+    assert!(!app.dirty());
+}
+
+fn blend_button_rect(output: &egui::FullOutput) -> Rect {
+    let labels = [
+        "Normal",
+        "blend.normal",
+        "Multiply",
+        "blend.multiply",
+        "Screen",
+        "blend.screen",
+    ];
+    output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if labels.contains(&t.galley.text()) => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("blend mode button")
+}
+
+#[test]
+fn blend_mode_button_is_fully_visible_at_every_window_size() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([32, 32]);
+    for size in [[1160., 780.], [900., 620.], [820., 560.], [1920., 1080.]] {
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let output = frame(&mut app, &ctx, size, vec![]);
+        let screen = Rect::from_min_size(Pos2::ZERO, size.into());
+        let blend = blend_button_rect(&output);
+        assert!(
+            screen.contains_rect(blend),
+            "blend button at {blend:?} is clipped by the window at {size:?}"
+        );
+        // The inspector is the rightmost 252 px; the button must sit inside it.
+        assert!(
+            blend.left() >= size[0] - 252.0 && blend.right() <= size[0],
+            "blend button at {blend:?} leaves the inspector at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn blend_mode_button_click_cycles_the_active_layer() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([16, 16]);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, [1160., 780.], vec![]);
+    }
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let blend = blend_button_rect(&output).center();
+    assert_eq!(app.editor.layers()[0].blend_mode(), BlendMode::Normal);
+    click(&mut app, &ctx, [1160., 780.], blend);
+    assert_eq!(app.editor.layers()[0].blend_mode(), BlendMode::Multiply);
+}
+
+#[test]
+fn recent_projects_keep_newest_first_drop_missing_and_persist() -> pixelforge_formats::Result<()> {
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let list = dir.path().join("recent-projects");
+    let mut recent = welcome::Recent::at(list.clone());
+    assert!(recent.entries().is_empty());
+    let mut paths = Vec::new();
+    for index in 0..(welcome::MAX_RECENT + 2) {
+        let path = dir.path().join(format!("p{index}.pxf"));
+        fs::write(&path, b"x")?;
+        paths.push(path);
+    }
+    for path in &paths {
+        recent.record(path);
+    }
+    assert_eq!(recent.entries().len(), welcome::MAX_RECENT);
+    assert_eq!(recent.entries()[0], paths[paths.len() - 1]);
+    // Re-recording an older entry moves it to the front without duplicating.
+    recent.record(&paths[3]);
+    assert_eq!(recent.entries()[0], paths[3]);
+    assert_eq!(
+        recent.entries().iter().filter(|p| *p == &paths[3]).count(),
+        1
+    );
+    // A deleted file is forgotten on the next load.
+    fs::remove_file(&paths[3])?;
+    let reloaded = welcome::Recent::at(list);
+    assert!(!reloaded.entries().contains(&paths[3]));
+    assert!(reloaded.entries().len() <= welcome::MAX_RECENT);
+    Ok(())
+}
+
+#[test]
+fn opening_and_saving_a_project_records_it_in_recent() -> pixelforge_formats::Result<()> {
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let fixture = include_bytes!("../../formats/tests/fixtures/glider.pxo");
+    let source = dir.path().join("glider.pxo");
+    fs::write(&source, fixture)?;
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.recent = welcome::Recent::at(dir.path().join("recent-projects"));
+    app.open_path(&source)?;
+    assert_eq!(app.recent.entries().first(), Some(&source));
+    let saved = dir.path().join("saved.pxf");
+    app.write_path(Output::Project, &saved)?;
+    assert_eq!(app.recent.entries().first(), Some(&saved));
+    assert_eq!(app.recent.entries().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn start_screen_offers_new_open_and_recent_and_opens_the_picked_project()
+-> pixelforge_formats::Result<()> {
+    use std::fs;
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let dir = tempfile::tempdir()?;
+    let fixture = include_bytes!("../../formats/tests/fixtures/glider.pxo");
+    let source = dir.path().join("glider.pxo");
+    fs::write(&source, fixture)?;
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.recent = welcome::Recent::at(dir.path().join("recent-projects"));
+    app.recent.record(&source);
+    app.dialog = Some(Dialog::Welcome);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in [
+        "New project",
+        "Open project…",
+        "Recent projects",
+        "glider.pxo",
+    ] {
+        bounds(&output, label);
+    }
+    let entry = bounds(&output, "glider.pxo").center();
+    click(&mut app, &ctx, [1160., 780.], entry);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.name, "Glider");
+    assert_eq!(app.files.document_name(), "glider.pxo");
+    Ok(())
+}
+
+#[test]
+fn start_screen_new_button_opens_the_new_canvas_dialog() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.dialog = Some(Dialog::Welcome);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let new = bounds(&output, "New project").center();
+    click(&mut app, &ctx, [1160., 780.], new);
+    assert!(matches!(app.dialog, Some(Dialog::New(_))));
+}
+
+#[test]
+fn start_screen_yields_to_a_recovery_prompt_at_launch() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.dialog = Some(Dialog::Notice("Recover".into(), "draft".into()));
+    app.open_welcome();
+    assert!(matches!(app.dialog, Some(Dialog::Notice(..))));
+    app.dialog = None;
+    app.open_welcome();
+    assert!(matches!(app.dialog, Some(Dialog::Welcome)));
+}
+
+#[test]
+fn first_project_from_the_start_screen_replaces_the_blank_launch_canvas()
+-> pixelforge_formats::Result<()> {
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let fixture = include_bytes!("../../formats/tests/fixtures/glider.pxo");
+    let source = dir.path().join("glider.pxo");
+    fs::write(&source, fixture)?;
+    let mut app = PixelForgeApp::new([32, 32]);
+    app.recent = welcome::Recent::at(dir.path().join("recent-projects"));
+    assert_eq!(app.documents.len(), 1);
+    app.open_path(&source)?;
+    assert_eq!(
+        app.documents.len(),
+        1,
+        "blank launch canvas should be replaced"
+    );
+    assert_eq!(app.files.document_name(), "glider.pxo");
+    // A second project opens as a new tab, as before.
+    app.open_path(&source)?;
+    assert_eq!(app.documents.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_drawn_on_launch_canvas_is_kept_when_opening_a_project() -> pixelforge_formats::Result<()> {
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let fixture = include_bytes!("../../formats/tests/fixtures/glider.pxo");
+    let source = dir.path().join("glider.pxo");
+    fs::write(&source, fixture)?;
+    let mut app = PixelForgeApp::new([32, 32]);
+    app.recent = welcome::Recent::at(dir.path().join("recent-projects"));
+    app.apply(Edit::AddLayer);
+    assert!(app.documents[0].dirty());
+    app.open_path(&source)?;
+    assert_eq!(
+        app.documents.len(),
+        2,
+        "edited launch canvas must not be dropped"
+    );
+    Ok(())
+}
+
+#[test]
+fn every_language_has_a_name_code_and_translates_the_menu() {
+    let keys = [
+        "menu.file",
+        "menu.edit",
+        "menu.view",
+        "menu.help",
+        "menu.language",
+        "menu.save",
+        "menu.cut",
+        "menu.copy",
+        "menu.paste",
+        "view.layers",
+        "tool.pencil",
+        "blend.multiply",
+        "welcome.new",
+        "action.cancel",
+    ];
+    for language in i18n::Language::ALL {
+        assert!(!language.name().is_empty());
+        let translator = i18n::Translator::new(language);
+        for key in keys {
+            let text = translator.t(key);
+            assert!(!text.is_empty(), "{language:?} {key}");
+            assert_ne!(text, key, "{language:?} left {key} untranslated");
+        }
+    }
+    // English and Vietnamese must differ on a shared key.
+    assert_ne!(
+        i18n::Translator::new(i18n::Language::English).t("menu.file"),
+        i18n::Translator::new(i18n::Language::Vietnamese).t("menu.file")
+    );
+}
+
+#[test]
+fn language_menu_switches_the_ui_and_restores_english() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([8, 8]);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let language = bounds(&output, "Language").center();
+    click(&mut app, &ctx, [1160., 780.], language);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let vietnamese = bounds(&output, "Tiếng Việt").center();
+    click(&mut app, &ctx, [1160., 780.], vietnamese);
+    assert_eq!(i18n::language(), i18n::Language::Vietnamese);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    // The File menu label is now translated.
+    bounds(&output, "Tệp");
+    i18n::init_global(i18n::Language::English);
+}
+
+#[test]
+fn language_menu_is_reachable_in_the_menu_bar_at_every_window_size() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([8, 8]);
+    for size in [[1160., 780.], [820., 560.]] {
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let output = frame(&mut app, &ctx, size, vec![]);
+        let screen = Rect::from_min_size(Pos2::ZERO, size.into());
+        let language = bounds(&output, "Language");
+        assert!(
+            screen.contains_rect(language),
+            "Language menu at {language:?} is clipped at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn cjk_font_loads_and_renders_chinese_text() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    let mut app = PixelForgeApp::new([8, 8]);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    fonts::apply(&ctx, i18n::Language::SimplifiedChinese);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let galley = ctx.fonts_mut(|f| {
+        f.layout_no_wrap(
+            "文件 编辑 视图".to_owned(),
+            egui::FontId::proportional(14.0),
+            egui::Color32::WHITE,
+        )
+    });
+    assert!(
+        galley.size().x > 20.0,
+        "no glyphs laid out: {:?}",
+        galley.size()
+    );
+    assert!(
+        !galley
+            .rows
+            .iter()
+            .flat_map(|r| r.glyphs.iter())
+            .any(|g| g.chr == '\u{FFFD}'),
+        "replacement glyphs present"
+    );
+}
+
+#[test]
+fn vietnamese_text_has_every_glyph() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    let mut app = PixelForgeApp::new([8, 8]);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    fonts::apply(&ctx, i18n::Language::Vietnamese);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    // The whole Vietnamese alphabet, upper and lower case, including the
+    // stacked-diacritic forms the bundled Ubuntu-Light and Hack fonts lack.
+    let sample = "aăâbcdđeêghiklmnoôơpqrstuưvxy\
+                  AĂÂBCDĐEÊGHIKLMNOÔƠPQRSTUƯVXY\
+                  áàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ\
+                  ÁÀẢÃẠẮẰẲẴẶẤẦẨẪẬÉÈẺẼẸẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌỐỒỔỖỘỚỜỞỠỢÚÙỦŨỤỨỪỬỮỰÝỲỶỸỴ";
+    let proportional = egui::FontId::proportional(14.0);
+    let monospace = egui::FontId::monospace(12.0);
+    let missing: Vec<char> = ctx.fonts_mut(|f| {
+        sample
+            .chars()
+            .filter(|c| !f.has_glyph(&proportional, *c) || !f.has_glyph(&monospace, *c))
+            .collect()
+    });
+    assert!(missing.is_empty(), "missing glyphs: {missing:?}");
+}
+
+#[test]
+fn vietnamese_uses_one_system_face_as_primary() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    let mut app = PixelForgeApp::new([8, 8]);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    fonts::apply(&ctx, i18n::Language::Vietnamese);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let families = ctx.fonts_mut(|f| f.definitions().families.clone());
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let list = families
+            .get(&family)
+            .unwrap_or_else(|| panic!("missing family {family:?}"));
+        assert!(
+            list.first()
+                .is_some_and(|name| name.starts_with("vietnamese")),
+            "{family:?} does not start with the Vietnamese face: {list:?}"
+        );
+    }
+}
+
+#[test]
+fn every_language_name_renders_before_any_cjk_language_is_selected() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    let mut app = PixelForgeApp::new([8, 8]);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    // English is the default: no CJK language has been picked yet.
+    fonts::apply(&ctx, i18n::Language::English);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let proportional = egui::FontId::proportional(14.0);
+    let monospace = egui::FontId::monospace(12.0);
+    for language in i18n::Language::ALL {
+        let name = language.name();
+        let missing: Vec<char> = ctx.fonts_mut(|f| {
+            name.chars()
+                .filter(|c| !f.has_glyph(&proportional, *c) || !f.has_glyph(&monospace, *c))
+                .collect()
+        });
+        assert!(
+            missing.is_empty(),
+            "{language:?} name {name:?} has missing glyphs: {missing:?}"
+        );
+    }
+}
+
+#[test]
+fn default_language_is_english_and_switching_does_not_persist() {
+    // A fresh thread starts in English; the UI thread is the only one that
+    // matters, so this is the same default the app launches with.
+    assert_eq!(i18n::Language::default(), i18n::Language::English);
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    assert_eq!(i18n::language(), i18n::Language::English);
+    let mut app = PixelForgeApp::new([8, 8]);
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let language = bounds(&output, "Language").center();
+    click(&mut app, &ctx, [1160., 780.], language);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let vietnamese = bounds(&output, "Tiếng Việt").center();
+    click(&mut app, &ctx, [1160., 780.], vietnamese);
+    assert_eq!(i18n::language(), i18n::Language::Vietnamese);
+    // The choice lasts for this session only: nothing is written to the
+    // per-user data folder, so the next launch starts in English again.
+    let preference = crate::recovery::directory()
+        .expect("app data folder")
+        .parent()
+        .expect("parent")
+        .join("language");
+    let on_disk = std::fs::read_to_string(&preference).ok();
+    assert!(
+        on_disk.as_deref() != Some("vi"),
+        "switching must not write the choice to {}",
+        preference.display()
+    );
+    i18n::init_global(i18n::Language::English);
 }

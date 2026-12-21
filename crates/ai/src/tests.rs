@@ -200,3 +200,134 @@ fn discarded_and_stale_proposals_have_no_effect() {
     assert!(editor.undo());
     assert_eq!(editor.project(), original);
 }
+
+#[test]
+fn new_selection_color_and_crop_operations_validate_and_apply() {
+    let mut editor = blank();
+    editor
+        .apply(&[pixelforge_engine::Command::Rectangle {
+            from: Point::new(0, 0),
+            to: Point::new(7, 7),
+            color: [100, 100, 100, 255],
+            filled: true,
+        }])
+        .unwrap();
+    let schema = edit_schema();
+    let alternatives = schema["properties"]["commands"]["items"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let response = json!({"summary":"Adjust and crop","commands":[
+        {"op":"select_rect","x":0,"y":0,"x2":3,"y2":3},
+        {"op":"brightness_contrast","brightness":50,"contrast":0},
+        {"op":"color_balance","red":100,"green":0,"blue":-100},
+        {"op":"hue_saturation","hue":90,"saturation":50},
+        {"op":"deselect"},
+        {"op":"select_ellipse","x":0,"y":0,"x2":2,"y2":2},
+        {"op":"clear_selection"},
+        {"op":"select_lasso","points":[0,0, 3,0, 0,3]},
+        {"op":"copy_region","x":0,"y":0,"x2":1,"y2":1,"dx":4,"dy":4},
+        {"op":"crop","x":0,"y":0,"width":6,"height":6}
+    ]});
+    for command in response["commands"].as_array().unwrap() {
+        let variant = alternatives
+            .iter()
+            .find(|alt| {
+                alt["properties"]["op"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&command["op"])
+            })
+            .unwrap_or_else(|| panic!("missing schema variant for {command}"));
+        assert_eq!(variant["additionalProperties"], false);
+        let keys = variant["required"].as_array().unwrap();
+        assert_eq!(keys.len(), command.as_object().unwrap().len());
+        assert!(
+            keys.iter()
+                .all(|k| command.get(k.as_str().unwrap()).is_some())
+        );
+    }
+    let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
+    assert_eq!(proposal.command_count, 10);
+    let batch = proposal.batch;
+    assert_eq!(batch.canvas_size(), [6, 6]);
+    // The cleared ellipse pixel stays transparent after the crop.
+    assert_eq!(
+        batch.composite_frame(0).unwrap().get(Point::new(1, 1)),
+        Some([0; 4])
+    );
+}
+
+#[test]
+fn invalid_new_operations_are_rejected() {
+    let editor = blank();
+    let preview = |text: &str| Proposal::prepare(editor.snapshot(), text);
+    for op in [
+        json!({"op":"crop","x":0,"y":0,"width":0,"height":2}),
+        json!({"op":"crop","x":6,"y":0,"width":4,"height":2}),
+        json!({"op":"select_lasso","points":[0,0, 1,1]}),
+        json!({"op":"select_lasso","points":[0,0, 1,0, 2,0]}),
+        json!({"op":"brightness_contrast","brightness":101,"contrast":0}),
+        json!({"op":"color_balance","red":0,"green":-101,"blue":0}),
+        json!({"op":"hue_saturation","hue":0,"saturation":301}),
+        json!({"op":"copy_region","x":0,"y":0,"x2":1,"y2":1,"dx":99,"dy":0}),
+    ] {
+        let text = json!({"summary":"bad","commands":[op]}).to_string();
+        assert!(preview(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn tiled_operations_wrap_and_validate() {
+    let editor = blank();
+    let schema = edit_schema();
+    let alternatives = schema["properties"]["commands"]["items"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let response = json!({"summary":"Seamless tile","commands":[
+        {"op":"tiled_line","x":6,"y":1,"x2":9,"y2":1,"color":"#ff0000"},
+        {"op":"tiled_pixel","x":0,"y":0,"color":"#00ff00"}
+    ]});
+    for op in ["tiled_rectangle", "tiled_ellipse", "tiled_fill"] {
+        assert!(alternatives.iter().any(|alt| {
+            alt["properties"]["op"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == op)
+        }));
+    }
+    for command in response["commands"].as_array().unwrap() {
+        let variant = alternatives
+            .iter()
+            .find(|alt| {
+                alt["properties"]["op"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&command["op"])
+            })
+            .unwrap_or_else(|| panic!("missing schema variant for {command}"));
+        assert_eq!(variant["additionalProperties"], false);
+        let keys = variant["required"].as_array().unwrap();
+        assert_eq!(keys.len(), command.as_object().unwrap().len());
+    }
+    let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
+    let batch = proposal.batch;
+    let composite = batch.composite_frame(0).unwrap();
+    // The tiled line from x=6 to x=9 wraps onto x=0 and x=1.
+    assert_eq!(composite.get(Point::new(6, 1)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(0, 1)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(1, 1)), Some([255, 0, 0, 255]));
+}
+
+#[test]
+fn tiled_operations_reject_coordinates_far_outside_the_canvas() {
+    let editor = blank();
+    let preview = |text: &str| Proposal::prepare(editor.snapshot(), text);
+    for op in [
+        json!({"op":"tiled_pixel","x":99,"y":0,"color":"#ffffff"}),
+        json!({"op":"tiled_line","x":0,"y":0,"x2":-99,"y2":0,"color":"#ffffff"}),
+    ] {
+        let text = json!({"summary":"bad","commands":[op]}).to_string();
+        assert!(preview(&text).is_err(), "{text}");
+    }
+}

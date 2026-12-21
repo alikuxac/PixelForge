@@ -11,7 +11,8 @@ mod editor;
 mod project;
 mod selection;
 pub use editor::{
-    Edit, EditPreview, EditSnapshot, EditTarget, Editor, Layer, PreparedBatch, source_over,
+    Clipboard, Edit, EditPreview, EditSnapshot, EditTarget, Editor, Layer, PreparedBatch,
+    adjust_brightness_contrast, adjust_color_balance, adjust_hue_saturation, source_over,
 };
 pub use project::{Frame, FrameCel, LayerInfo, Project, Tag};
 pub use selection::{Selection, Transform};
@@ -46,6 +47,32 @@ pub struct Point {
     pub y: i32,
 }
 
+/// How one layer blends into the layers beneath it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum BlendMode {
+    /// Straight-alpha source-over compositing (the default).
+    #[default]
+    Normal,
+    /// Darkens the result: each channel is the minimum of source and destination.
+    Multiply,
+    /// Lightens the result: each channel is the maximum of source and destination.
+    Screen,
+    /// Multiplies or screens depending on the destination channel value.
+    Overlay,
+    /// Each channel is the darker of source or destination.
+    Darken,
+    /// Each channel is the lighter of source or destination.
+    Lighten,
+    /// Brightens the destination to reflect the source.
+    ColorDodge,
+    /// Darkens the destination to reflect the source.
+    ColorBurn,
+    /// The absolute difference between source and destination.
+    Difference,
+    /// Like Difference but with lower contrast.
+    Exclusion,
+}
+
 impl Point {
     pub const fn new(x: i32, y: i32) -> Self {
         Self { x, y }
@@ -61,6 +88,7 @@ pub enum EngineError {
     TooManyCommands { actual: usize, maximum: usize },
     RasterWorkLimitExceeded { estimated: u64, maximum: u64 },
     InvalidSelection,
+    InvalidCrop,
     InvalidTransform,
     InvalidLayer,
     LockedLayer,
@@ -107,6 +135,7 @@ impl fmt::Display for EngineError {
                 "batch requires up to {estimated} pixel visits, with a maximum of {maximum}"
             ),
             Self::InvalidSelection => f.write_str("select a valid region first"),
+            Self::InvalidCrop => f.write_str("crop must be a nonempty rectangle inside the canvas"),
             Self::InvalidTransform => {
                 f.write_str("transform would produce an invalid selection or cel")
             }
@@ -312,6 +341,35 @@ impl Cel {
         Ok(out)
     }
 
+    /// Intersect this cel with a document-space rectangle and re-origin the
+    /// result so the rectangle's top-left becomes (0, 0). A cel that lies
+    /// entirely outside the rectangle becomes a single transparent pixel.
+    fn cropped_to(&self, origin: Point, width: u32, height: u32) -> Result<Self, EngineError> {
+        let left = self.offset.x.max(origin.x);
+        let top = self.offset.y.max(origin.y);
+        let right = (self.offset.x + (self.width - 1) as i32).min(origin.x + (width - 1) as i32);
+        let bottom = (self.offset.y + (self.height - 1) as i32).min(origin.y + (height - 1) as i32);
+        if right < left || bottom < top {
+            return Self::new(1, 1, Point::default());
+        }
+        let new_width = (right - left + 1) as u32;
+        let new_height = (bottom - top + 1) as u32;
+        let offset = Point::new(left - origin.x, top - origin.y);
+        let mut out = Self::new(new_width, new_height, offset)?;
+        let start = self
+            .index_of(Point::new(left, top))
+            .expect("intersection lies inside the cel");
+        let source_width = self.width as usize;
+        let target_width = new_width as usize;
+        for row in 0..new_height as usize {
+            let source = start + row * source_width;
+            let target = row * target_width;
+            out.pixels[target..target + target_width]
+                .copy_from_slice(&self.pixels[source..source + target_width]);
+        }
+        Ok(out)
+    }
+
     fn expanded_to_canvas(&self, [width, height]: [u32; 2]) -> Result<Self, EngineError> {
         self.expanded_to(
             Point::default(),
@@ -417,6 +475,98 @@ impl Command {
     }
 }
 
+fn shift_command(command: Command, dx: i32, dy: i32) -> Command {
+    let shift = |p: Point| Point::new(p.x + dx, p.y + dy);
+    match command {
+        Command::Line { from, to, color } => Command::Line {
+            from: shift(from),
+            to: shift(to),
+            color,
+        },
+        Command::Rectangle {
+            from,
+            to,
+            color,
+            filled,
+        } => Command::Rectangle {
+            from: shift(from),
+            to: shift(to),
+            color,
+            filled,
+        },
+        Command::Ellipse {
+            from,
+            to,
+            color,
+            filled,
+        } => Command::Ellipse {
+            from: shift(from),
+            to: shift(to),
+            color,
+            filled,
+        },
+        Command::Fill { at, color } => Command::Fill {
+            at: shift(at),
+            color,
+        },
+    }
+}
+
+/// Rasterize one command on a torus: the command is drawn at every wrap offset
+/// so anything crossing a canvas edge continues on the opposite edge.
+pub(crate) fn render_tiled_command(cel: &mut Cel, command: Command, selection: Option<&Selection>) {
+    let (width, height) = (cel.width as i64, cel.height as i64);
+    if let Command::Fill { at, color } = command {
+        flood_fill_tiled(cel, at, color, selection);
+        return;
+    }
+    for oy in [-height, 0, height] {
+        for ox in [-width, 0, width] {
+            render_command(cel, shift_command(command, ox as i32, oy as i32), selection);
+        }
+    }
+}
+
+fn flood_fill_tiled(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Selection>) {
+    let width = cel.width as i64;
+    let height = cel.height as i64;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let start_x = i64::from(at.x).rem_euclid(width);
+    let start_y = i64::from(at.y).rem_euclid(height);
+    let start = (start_y * width + start_x) as usize;
+    let target = cel.pixels[start];
+    if color == target {
+        return;
+    }
+    let selected =
+        |x: i64, y: i64| selection.is_none_or(|mask| mask.contains(Point::new(x as i32, y as i32)));
+    if !selected(start_x, start_y) {
+        return;
+    }
+    let mut pending = vec![start as u32];
+    cel.pixels[start] = color;
+    while let Some(index) = pending.pop() {
+        let i = index as usize;
+        let x = (i as i64) % width;
+        let y = (i as i64) / width;
+        let mut visit = |nx: i64, ny: i64| {
+            let nx = nx.rem_euclid(width);
+            let ny = ny.rem_euclid(height);
+            let j = (ny * width + nx) as usize;
+            if cel.pixels[j] == target && selected(nx, ny) {
+                cel.pixels[j] = color;
+                pending.push(j as u32);
+            }
+        };
+        visit(x - 1, y);
+        visit(x + 1, y);
+        visit(x, y - 1);
+        visit(x, y + 1);
+    }
+}
+
 fn render_command(cel: &mut Cel, command: Command, selection: Option<&Selection>) {
     match command {
         Command::Line { from, to, color } => draw_line(cel, from, to, color, selection),
@@ -515,9 +665,14 @@ fn draw_shape(
 ) {
     let (left, top, right, bottom) = bounds(cel, from, to);
     if !ellipse {
+        // The row-fill fast path assumes the rectangle lies inside the cel.
+        // Tiled drawing shifts commands past the edges, so fall back to the
+        // bounds-checked per-pixel path there.
+        let inside =
+            left >= 0 && top >= 0 && right < i64::from(cel.width) && bottom < i64::from(cel.height);
         for y in top..=bottom {
             if filled || y == top || y == bottom {
-                if selection.is_none() {
+                if selection.is_none() && inside {
                     let row = y as usize * cel.width as usize;
                     cel.pixels[row + left as usize..=row + right as usize].fill(color);
                 } else {

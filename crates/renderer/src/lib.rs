@@ -39,6 +39,27 @@ impl CanvasTransform {
         (x >= 0.0 && y >= 0.0 && x < i32::MAX as f32 && y < i32::MAX as f32)
             .then_some(Point::new(x as i32, y as i32))
     }
+    /// Map any point inside the viewport to a document pixel, wrapping across
+    /// the canvas edges. Used by tiling mode so strokes continue on the
+    /// opposite side.
+    pub fn pointer_to_document_wrapped(&self, position: Pos2) -> Option<Point> {
+        if !self.clip_rect.contains(position) || !self.valid_scale() {
+            return None;
+        }
+        let points_per_pixel = self.physical_zoom as f32 / self.pixels_per_point;
+        let width = (self.rect.width() / points_per_pixel).round() as i64;
+        let height = (self.rect.height() / points_per_pixel).round() as i64;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let x = ((position.x - self.rect.min.x) / points_per_pixel).floor() as i64;
+        let y = ((position.y - self.rect.min.y) / points_per_pixel).floor() as i64;
+        Some(Point::new(
+            x.rem_euclid(width) as i32,
+            y.rem_euclid(height) as i32,
+        ))
+    }
+
     pub fn document_pixel_rect(&self, point: Point) -> Rect {
         let points_per_pixel = self.physical_zoom as f32 / self.pixels_per_point;
         Rect::from_min_size(
@@ -150,6 +171,42 @@ pub fn paint_canvas_at(
         [cel.width(), cel.height()],
         grid,
     );
+}
+
+/// Repeat the composited canvas around itself so tiling mode shows the
+/// neighbouring tiles. The centre tile is drawn by `paint_canvas_at`; this
+/// only paints the surrounding copies, clipped to the viewport.
+pub fn paint_tile_repeats(ui: &Ui, texture: &TextureHandle, transform: CanvasTransform) {
+    if !transform.valid_scale() {
+        return;
+    }
+    let CanvasTransform {
+        rect, clip_rect, ..
+    } = transform;
+    let painter = ui.painter().with_clip_rect(clip_rect);
+    let visible = rect.intersect(clip_rect);
+    if !visible.is_positive() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let first_x = ((visible.min.x - rect.min.x) / rect.width()).floor() as i32;
+    let last_x = ((visible.max.x - rect.min.x) / rect.width()).ceil() as i32;
+    let first_y = ((visible.min.y - rect.min.y) / rect.height()).floor() as i32;
+    let last_y = ((visible.max.y - rect.min.y) / rect.height()).ceil() as i32;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    for ty in first_y..last_y {
+        for tx in first_x..last_x {
+            if tx == 0 && ty == 0 {
+                continue;
+            }
+            let dest = rect.translate(Vec2::new(
+                tx as f32 * rect.width(),
+                ty as f32 * rect.height(),
+            ));
+            if dest.intersects(visible) {
+                painter.image(texture.id(), dest, uv, egui::Color32::from_white_alpha(200));
+            }
+        }
+    }
 }
 
 fn paint_canvas_content(

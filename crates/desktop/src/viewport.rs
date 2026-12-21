@@ -1,8 +1,8 @@
-use crate::{PixelForgeApp, Tool};
+use crate::{PixelForgeApp, Tool, tools::CropRegion};
 use eframe::egui::{self, Color32, Event, PointerButton, Pos2, Rect, Vec2};
 use pixelforge_engine::{Cel, Edit, Editor, Point, Rgba, source_over};
 use pixelforge_renderer::{
-    CanvasTransform, MAX_ZOOM, paint_canvas_at, paint_selection, upload_cel,
+    CanvasTransform, MAX_ZOOM, paint_canvas_at, paint_selection, paint_tile_repeats, upload_cel,
 };
 use std::borrow::Cow;
 
@@ -41,10 +41,22 @@ fn onion_backdrop(editor: &Editor) -> Vec<Rgba> {
     pixels
 }
 
+/// A display-only image imported for tracing. It is never part of the document,
+/// never saved, and never affects undo or the dirty flag.
+pub struct Reference {
+    pub cel: Cel,
+    pub name: String,
+    pub opacity: f32,
+    pub visible: bool,
+    pub texture: Option<egui::TextureHandle>,
+}
+
 pub struct Viewport {
     pub zoom: u32,
     pub fit: bool,
     pub grid: bool,
+    /// Repeat the canvas around itself and wrap pointer input across edges.
+    pub tile: bool,
     pub hover: Option<Point>,
     pan: Vec2,
     panning: Option<(PointerButton, Pos2)>,
@@ -52,6 +64,7 @@ pub struct Viewport {
     key: Option<CanvasKey>,
     previewing: bool,
     backdrop: Option<Vec<Rgba>>,
+    pub reference: Option<Reference>,
 }
 
 impl Default for Viewport {
@@ -60,6 +73,7 @@ impl Default for Viewport {
             zoom: 1,
             fit: true,
             grid: true,
+            tile: false,
             hover: None,
             pan: Vec2::ZERO,
             panning: None,
@@ -67,6 +81,7 @@ impl Default for Viewport {
             key: None,
             previewing: false,
             backdrop: None,
+            reference: None,
         }
     }
 }
@@ -137,7 +152,109 @@ impl Viewport {
     }
 }
 
+/// Draw the tracing reference behind the artwork, fitted inside the canvas
+/// rectangle and centred, with the user's opacity. Nearest-neighbor scaling
+/// keeps pixel art crisp.
+fn paint_reference(ui: &egui::Ui, reference: &mut Option<Reference>, transform: CanvasTransform) {
+    let Some(reference) = reference.as_mut() else {
+        return;
+    };
+    if !reference.visible || reference.opacity <= 0.0 {
+        return;
+    }
+    if reference.texture.is_none() {
+        let pixels: Vec<u8> = reference
+            .cel
+            .pixels()
+            .iter()
+            .flat_map(|px| px.iter().copied())
+            .collect();
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [
+                reference.cel.width() as usize,
+                reference.cel.height() as usize,
+            ],
+            &pixels,
+        );
+        reference.texture = Some(ui.ctx().load_texture(
+            "pixelforge-reference",
+            image,
+            egui::TextureOptions::NEAREST,
+        ));
+    }
+    let texture = reference
+        .texture
+        .as_ref()
+        .expect("reference texture loaded");
+    let canvas = transform.rect;
+    let clip = canvas
+        .intersect(transform.clip_rect)
+        .intersect(ui.clip_rect());
+    if !clip.is_positive() {
+        return;
+    }
+    let image_size = Vec2::new(reference.cel.width() as f32, reference.cel.height() as f32);
+    let scale = (canvas.width() / image_size.x)
+        .min(canvas.height() / image_size.y)
+        .max(f32::EPSILON);
+    let dest = Rect::from_center_size(canvas.center(), image_size * scale);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let tint = Color32::from_white_alpha((reference.opacity.clamp(0.0, 1.0) * 255.0) as u8);
+    ui.painter()
+        .with_clip_rect(clip)
+        .image(texture.id(), dest, uv, tint);
+}
+
+/// Dim everything outside the crop rectangle and outline the kept pixels.
+fn paint_crop(ui: &egui::Ui, transform: CanvasTransform, region: CropRegion) {
+    let canvas = transform.rect;
+    let min = transform.document_pixel_rect(region.origin).min;
+    let max = transform.document_pixel_rect(region.end()).max;
+    let kept = Rect::from_min_max(min, max).intersect(canvas);
+    let clip = canvas
+        .intersect(transform.clip_rect)
+        .intersect(ui.clip_rect());
+    if !clip.is_positive() {
+        return;
+    }
+    let shade = Color32::from_black_alpha(150);
+    let painter = ui.painter().with_clip_rect(clip);
+    for band in [
+        Rect::from_min_max(canvas.min, egui::pos2(canvas.max.x, kept.min.y)),
+        Rect::from_min_max(egui::pos2(canvas.min.x, kept.max.y), canvas.max),
+        Rect::from_min_max(
+            egui::pos2(canvas.min.x, kept.min.y),
+            egui::pos2(kept.min.x, kept.max.y),
+        ),
+        Rect::from_min_max(
+            egui::pos2(kept.max.x, kept.min.y),
+            egui::pos2(canvas.max.x, kept.max.y),
+        ),
+    ] {
+        let band = band.intersect(canvas);
+        if band.is_positive() {
+            painter.rect_filled(band, 0, shade);
+        }
+    }
+    painter.rect_stroke(
+        kept,
+        0,
+        egui::Stroke::new(1.0, Color32::from_rgb(255, 189, 104)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 impl PixelForgeApp {
+    /// Map a pointer position to a document pixel, wrapping across canvas
+    /// edges while tiling is on.
+    fn document_point(&self, transform: &CanvasTransform, pos: Pos2) -> Option<Point> {
+        if self.view.tile {
+            transform.pointer_to_document_wrapped(pos)
+        } else {
+            transform.pointer_to_document(pos)
+        }
+    }
+
     fn canvas_input(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool) -> CanvasTransform {
         let ctx = ui.ctx();
         let dpi = ctx.pixels_per_point();
@@ -182,7 +299,7 @@ impl PixelForgeApp {
                     {
                         self.view.panning = Some((button, pos));
                     } else if matches!(button, PointerButton::Primary | PointerButton::Secondary)
-                        && let Some(point) = transform.pointer_to_document(pos)
+                        && let Some(point) = self.document_point(&transform, pos)
                     {
                         self.begin(button, point);
                     }
@@ -193,8 +310,11 @@ impl PixelForgeApp {
                         last = pos;
                         self.view.panning = Some((held, last));
                         transform = self.view.transform(viewport, size, dpi);
-                    } else if let Some(gesture) = &mut self.gesture {
-                        gesture.update(transform.pointer_to_document(pos));
+                    } else {
+                        let point = self.document_point(&transform, pos);
+                        if let Some(gesture) = &mut self.gesture {
+                            gesture.update(point);
+                        }
                     }
                 }
                 Event::PointerButton {
@@ -210,10 +330,11 @@ impl PixelForgeApp {
                         self.view.panning = None;
                         transform = self.view.transform(viewport, size, dpi);
                     }
+                    let point = self.document_point(&transform, pos);
                     if let Some(gesture) = &mut self.gesture
                         && gesture.button == button
                     {
-                        gesture.update(transform.pointer_to_document(pos));
+                        gesture.update(point);
                         self.finish();
                     }
                 }
@@ -232,7 +353,7 @@ impl PixelForgeApp {
         }
         self.view.hover = pointer
             .filter(|&p| over_view(p))
-            .and_then(|pos| transform.pointer_to_document(pos));
+            .and_then(|pos| self.document_point(&transform, pos));
         if self.view.panning.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if self.view.hover.is_some() {
@@ -297,6 +418,11 @@ impl PixelForgeApp {
                     .as_ref()
                     .or_else(|| preview.as_ref().and_then(|p| p.selection()));
                 let onion = self.timeline.onion && !self.timeline.playing();
+                let crop = self
+                    .gesture
+                    .as_ref()
+                    .and_then(|gesture| gesture.crop_region())
+                    .or(self.crop);
                 let cur = &mut self.documents[self.active];
                 cur.view.refresh(
                     ui,
@@ -309,6 +435,10 @@ impl PixelForgeApp {
                     .rendered
                     .as_ref()
                     .expect("first frame initializes the composite");
+                if cur.view.tile {
+                    paint_tile_repeats(ui, texture, transform);
+                }
+                paint_reference(ui, &mut cur.view.reference, transform);
                 paint_canvas_at(ui, cel, texture, transform, cur.view.grid);
                 let rect = transform.rect;
                 let guide = egui::Stroke::new(
@@ -327,6 +457,9 @@ impl PixelForgeApp {
                     paint_selection(ui, transform, mask);
                 } else if let Some(selection) = cur.editor.selection() {
                     paint_selection(ui, transform, selection);
+                }
+                if let Some(region) = crop {
+                    paint_crop(ui, transform, region);
                 }
                 if let Some(point) = cur.view.hover
                     && self.gesture.is_none()

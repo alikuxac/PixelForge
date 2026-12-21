@@ -183,8 +183,9 @@ async fn http_handshake_and_stdio_calls_use_the_same_editor_queue() {
     assert_eq!(initialized.status(), StatusCode::ACCEPTED);
     let listing = response(rpc(&client, &endpoint, "tools/list", json!({}))).await;
     let tools = listing["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     assert!(tools.iter().any(|tool| tool["name"] == "propose_edits"));
+    assert!(tools.iter().any(|tool| tool["name"] == "export_custom"));
 
     let call = rpc(
         &client,

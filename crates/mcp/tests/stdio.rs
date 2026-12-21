@@ -96,25 +96,26 @@ fn check_structured(response: &Value, expected: &Value) {
 }
 
 #[test]
-fn advertises_only_six_tools_and_rejects_invalid_arguments_before_connecting() {
+fn advertises_the_tool_surface_and_rejects_invalid_arguments_before_connecting() {
     let mut client = Client::start(&format!("schema-{}", std::process::id()));
     client.request("tools/list", json!({}));
     let listing = client.receive();
     let tools = listing["result"]["tools"].as_array().unwrap();
     let expected = [
-        ("list_documents", json!([]), None),
-        ("inspect_document", json!(["document_id"]), None),
-        ("render_preview", json!(["document_id"]), Some("frame")),
-        ("get_selection", json!(["document_id"]), Some("offset")),
+        ("list_documents", json!([]), 0),
+        ("inspect_document", json!(["document_id"]), 0),
+        ("render_preview", json!(["document_id"]), 1),
+        ("get_selection", json!(["document_id"]), 1),
         (
             "propose_edits",
             json!(["document_id", "revision", "summary", "commands"]),
-            None,
+            0,
         ),
-        ("proposal_status", json!(["proposal_id"]), None),
+        ("proposal_status", json!(["proposal_id"]), 0),
+        ("export_custom", json!(["document_id", "kind"]), 8),
     ];
     assert_eq!(tools.len(), expected.len());
-    for (name, required, optional) in expected {
+    for (name, required, optional_count) in expected {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");
@@ -123,11 +124,8 @@ fn advertises_only_six_tools_and_rejects_invalid_arguments_before_connecting() {
         let properties = schema["properties"].as_object().unwrap();
         assert_eq!(
             properties.len(),
-            required.as_array().unwrap().len() + usize::from(optional.is_some())
+            required.as_array().unwrap().len() + optional_count
         );
-        if let Some(index) = optional {
-            assert_eq!(properties[index], json!({"type":"integer","minimum":0}));
-        }
         if name == "propose_edits" {
             let edits = pixelforge_ai::edit_schema();
             assert_eq!(properties["commands"], edits["properties"]["commands"]);

@@ -2,8 +2,222 @@
 
 use crate::Result;
 use anyhow::{Context, ensure};
-use pixelforge_engine::{Cel, Editor, MAX_CEL_PIXELS, MAX_DOCUMENT_PIXELS, Point};
+use pixelforge_engine::{
+    Cel, Editor, EngineError, MAX_CEL_PIXELS, MAX_DOCUMENT_PIXELS, Point, Rgba,
+};
 use std::io::{BufRead, Seek, Write};
+
+/// Output scale mode for custom export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleMode {
+    /// Percentage scale (100 = original size, 200 = double, 50 = half …).
+    Percent(u32),
+    /// Exact output dimensions, scaled with nearest-neighbor sampling.
+    Custom { width: u32, height: u32 },
+}
+
+impl Default for ScaleMode {
+    fn default() -> Self {
+        Self::Percent(100)
+    }
+}
+
+/// Which frames to include in a custom export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameRange {
+    /// Every frame in the timeline.
+    #[default]
+    All,
+    /// Inclusive range of frame indices.
+    Range { from: usize, to: usize },
+}
+
+/// Full configuration for a custom export.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportConfig {
+    pub scale: ScaleMode,
+    /// Background colour used to fill transparent pixels.
+    pub background: Rgba,
+    pub frame_range: FrameRange,
+    /// File name pattern where `{n}` is replaced by the zero-padded frame index.
+    pub naming: String,
+}
+
+impl ExportConfig {
+    pub fn frame_indices(&self, frame_count: usize) -> Vec<usize> {
+        match self.frame_range {
+            FrameRange::All => (0..frame_count).collect(),
+            FrameRange::Range { from, to } => {
+                let from = from.min(frame_count.saturating_sub(1));
+                let to = to.min(frame_count.saturating_sub(1));
+                if from > to {
+                    Vec::new()
+                } else {
+                    (from..=to).collect()
+                }
+            }
+        }
+    }
+}
+
+/// Resize a cel with nearest-neighbor sampling.
+fn scale_cel(cel: &Cel, scale: &ScaleMode) -> Result<Cel, EngineError> {
+    let src_w = cel.width();
+    let src_h = cel.height();
+    let (dst_w, dst_h) = match scale {
+        ScaleMode::Percent(percent) => {
+            let factor = (*percent).max(1);
+            (
+                (u64::from(src_w) * u64::from(factor) / 100).max(1) as u32,
+                (u64::from(src_h) * u64::from(factor) / 100).max(1) as u32,
+            )
+        }
+        ScaleMode::Custom { width, height } => (*width, *height),
+    };
+    let mut pixels = Vec::with_capacity(dst_w as usize * dst_h as usize);
+    for y in 0..dst_h {
+        let src_y = match scale {
+            ScaleMode::Percent(percent) => {
+                let factor = (*percent).max(1);
+                ((u64::from(y) * 100 / u64::from(factor)) as u32).min(src_h - 1)
+            }
+            ScaleMode::Custom { width, height: _ } => {
+                ((u64::from(y) * u64::from(src_h) / u64::from(*width)) as u32).min(src_h - 1)
+            }
+        };
+        for x in 0..dst_w {
+            let src_x = match scale {
+                ScaleMode::Percent(percent) => {
+                    let factor = (*percent).max(1);
+                    ((u64::from(x) * 100 / u64::from(factor)) as u32).min(src_w - 1)
+                }
+                ScaleMode::Custom { width: _, height } => {
+                    ((u64::from(x) * u64::from(src_w) / u64::from(*height)) as u32).min(src_w - 1)
+                }
+            };
+            pixels.push(cel.pixels()[src_y as usize * src_w as usize + src_x as usize]);
+        }
+    }
+    Cel::from_pixels(dst_w, dst_h, Point::default(), pixels)
+}
+
+/// Fill fully transparent pixels with the background colour.
+fn apply_background(cel: &Cel, background: Rgba) -> Cel {
+    let mut pixels = cel.pixels().to_vec();
+    for pixel in &mut pixels {
+        if pixel[3] == 0 {
+            *pixel = background;
+        }
+    }
+    Cel::from_pixels(cel.width(), cel.height(), cel.offset(), pixels)
+        .expect("background fill keeps dimensions valid")
+}
+
+/// Export a single frame as PNG with custom scale, background and frame index.
+pub fn export_png_custom(
+    editor: &Editor,
+    config: &ExportConfig,
+    frame: usize,
+    writer: impl Write,
+) -> Result<()> {
+    let composite = editor.composite_frame(frame)?;
+    let scaled = scale_cel(&composite, &config.scale)?;
+    let with_bg = apply_background(&scaled, config.background);
+    write_png(&with_bg, writer)
+}
+
+/// Export selected frames as an animated GIF with custom scale and background.
+pub fn export_gif_custom(editor: &Editor, config: &ExportConfig, writer: impl Write) -> Result<()> {
+    let frames = config.frame_indices(editor.frame_count());
+    ensure!(!frames.is_empty(), "Choose at least one frame to export");
+
+    let composite = editor.composite_frame(frames[0])?;
+    let scaled = scale_cel(&composite, &config.scale)?;
+    let width = u16::try_from(scaled.width()).context("Canvas is too wide for GIF")?;
+    let height = u16::try_from(scaled.height()).context("Canvas is too tall for GIF")?;
+    let mut encoder = gif::Encoder::new(writer, width, height, &[])?;
+    encoder.set_repeat(gif::Repeat::Infinite)?;
+
+    let mut remainder_ms = 5u64;
+    for &index in &frames {
+        let ms = u64::from(editor.frame_duration(index)?.max(10)) + remainder_ms;
+        let composite = editor.composite_frame(index)?;
+        let scaled = scale_cel(&composite, &config.scale)?;
+        let with_bg = apply_background(&scaled, config.background);
+        let mut pixels = with_bg.into_pixels();
+        for pixel in &mut pixels {
+            if pixel[3] < 128 {
+                *pixel = [0; 4];
+            }
+        }
+        let mut frame = gif::Frame::from_rgba_speed(width, height, pixels.as_flattened_mut(), 10);
+        if frames.len() > 1 && frame.transparent.is_none() {
+            reserve_clear_color(&mut frame);
+        }
+        frame.delay = u16::try_from(ms / 10).context("Frame duration is too long for GIF")?;
+        remainder_ms = ms % 10;
+        frame.dispose = gif::DisposalMethod::Background;
+        encoder.write_frame(&frame)?;
+    }
+    encoder.into_inner()?.flush()?;
+    Ok(())
+}
+
+/// Export selected frames as a PNG sprite sheet with custom scale and background.
+pub fn export_sheet_custom(
+    editor: &Editor,
+    config: &ExportConfig,
+    columns: usize,
+    writer: impl Write,
+) -> Result<()> {
+    let frames = config.frame_indices(editor.frame_count());
+    ensure!(
+        (1..=frames.len()).contains(&columns),
+        "Choose between 1 and {} columns",
+        frames.len()
+    );
+
+    let first = editor.composite_frame(frames[0])?;
+    let first_scaled = scale_cel(&first, &config.scale)?;
+    let frame_w = first_scaled.width();
+    let frame_h = first_scaled.height();
+    let rows = frames.len().div_ceil(columns);
+    let sheet_width = frame_w
+        .checked_mul(u32::try_from(columns)?)
+        .context("Sprite sheet is too wide")?;
+    let sheet_height = frame_h
+        .checked_mul(u32::try_from(rows)?)
+        .context("Sprite sheet is too tall")?;
+    ensure!(
+        u64::from(sheet_width) * u64::from(sheet_height) <= MAX_DOCUMENT_PIXELS as u64,
+        "Sprite sheet exceeds the document pixel limit"
+    );
+
+    let mut png = png_writer(writer, sheet_width, sheet_height)?;
+    let mut stream = png.stream_writer()?;
+    let stride = sheet_width as usize;
+    let mut row = vec![[0; 4]; stride * frame_h as usize];
+    for start in (0..frames.len()).step_by(columns) {
+        let end = (start + columns).min(frames.len());
+        row.fill([0; 4]);
+        for (column, &frame_index) in frames[start..end].iter().enumerate() {
+            let composite = editor.composite_frame(frame_index)?;
+            let scaled = scale_cel(&composite, &config.scale)?;
+            let with_bg = apply_background(&scaled, config.background);
+            let x = column * frame_w as usize;
+            for (dst, src) in row
+                .chunks_exact_mut(stride)
+                .zip(with_bg.pixels().chunks_exact(frame_w as usize))
+            {
+                dst[x..x + src.len()].copy_from_slice(src);
+            }
+        }
+        stream.write_all(row.as_flattened())?;
+    }
+    stream.finish()?;
+    png.finish()?;
+    Ok(())
+}
 
 /// Open a static PNG as one editable straight-alpha RGBA layer.
 pub fn import_png(reader: impl BufRead + Seek) -> Result<Editor> {

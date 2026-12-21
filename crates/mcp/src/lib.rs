@@ -31,6 +31,18 @@ pub enum Request {
     ProposalStatus {
         proposal_id: String,
     },
+    ExportCustom {
+        document_id: String,
+        kind: String,
+        scale_percent: Option<u32>,
+        custom_width: Option<u32>,
+        custom_height: Option<u32>,
+        background: Option<[u8; 4]>,
+        frame_from: Option<usize>,
+        frame_to: Option<usize>,
+        columns: Option<usize>,
+        naming: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

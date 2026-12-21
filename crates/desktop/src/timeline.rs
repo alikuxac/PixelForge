@@ -1,5 +1,6 @@
 use crate::{
     Dialog, Document, PixelForgeApp,
+    i18n::tr,
     icons::{Icon, action},
     panels::{ACCENT, EDGE, MUTED, PANEL},
 };
@@ -174,7 +175,11 @@ impl PixelForgeApp {
                     if action(
                         ui,
                         if playing { Icon::Pause } else { Icon::Play },
-                        if playing { "Pause" } else { "Play" },
+                        if playing {
+                            tr("action.pause")
+                        } else {
+                            tr("action.play")
+                        },
                         "Play or pause  ·  Enter",
                         self.editor.frame_count() > 1,
                         playing,
@@ -187,7 +192,7 @@ impl PixelForgeApp {
                     if ui
                         .add_enabled(
                             self.editor.frame_count() < MAX_FRAMES,
-                            Button::new("+ Frame"),
+                            Button::new(tr("label.add_frame")),
                         )
                         .on_hover_text("Insert a blank frame  ·  F")
                         .clicked()
@@ -235,7 +240,7 @@ impl PixelForgeApp {
                     if action(
                         ui,
                         Icon::Onion,
-                        if narrow { "" } else { "Onion" },
+                        if narrow { "" } else { tr("label.onion") },
                         "Tint the previous and next frames behind your drawing",
                         true,
                         self.timeline.onion,
@@ -247,7 +252,7 @@ impl PixelForgeApp {
                     if action(
                         ui,
                         Icon::Tag,
-                        if narrow { "" } else { "Tags" },
+                        if narrow { "" } else { tr("label.tags") },
                         "Name frame ranges or choose a playback loop",
                         true,
                         self.timeline.loop_tag.is_some(),
@@ -314,7 +319,7 @@ impl PixelForgeApp {
             .timeline
             .cel_opacity
             .unwrap_or_else(|| self.layer().cel_opacity());
-        ui.label("Active cel opacity");
+        ui.label(tr("label.cel_opacity"));
         let slider = ui.add_enabled(
             !self.layer().locked(),
             egui::Slider::new(&mut opacity, 0..=255).show_value(false),
@@ -456,7 +461,7 @@ impl PixelForgeApp {
     }
 
     pub fn tag_dialog(&mut self, ui: &mut Ui, form: &mut TagForm) {
-        ui.heading("Animation tags");
+        ui.heading(tr("dialog.tags.heading"));
         if ui
             .selectable_label(self.timeline.loop_tag.is_none(), "Loop all frames")
             .clicked()

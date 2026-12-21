@@ -112,3 +112,56 @@ fn failed_encode_preserves_existing_destination() -> Result<()> {
     assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn blend_mode_survives_save_and_load() -> Result<()> {
+    use pixelforge_engine::BlendMode;
+    let mut editor = Editor::new(Cel::new(4, 4, Point::default())?);
+    editor.edit(&Edit::AddLayer)?;
+    editor.edit(&Edit::SetBlendMode(BlendMode::Multiply))?;
+    editor.edit(&Edit::AddLayer)?;
+    editor.edit(&Edit::SetBlendMode(BlendMode::Screen))?;
+    let mut bytes = Cursor::new(vec![]);
+    save_pxf(&editor, &[], &mut bytes)?;
+    let loaded = load_pxf(bytes)?;
+    let modes: Vec<_> = loaded
+        .editor
+        .layers()
+        .iter()
+        .map(|layer| layer.blend_mode())
+        .collect();
+    assert_eq!(
+        modes,
+        vec![BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen]
+    );
+    assert_eq!(loaded.editor.project(), editor.project());
+    Ok(())
+}
+
+#[test]
+fn a_project_saved_before_blend_modes_still_opens_as_normal() -> Result<()> {
+    use pixelforge_engine::BlendMode;
+    let editor = Editor::new(Cel::new(2, 2, Point::default())?);
+    let mut bytes = Cursor::new(vec![]);
+    save_pxf(&editor, &[], &mut bytes)?;
+    // Strip the blend_mode field from the manifest, as an older file would be.
+    let mut archive = ZipArchive::new(bytes)?;
+    let mut manifest: serde_json::Value = {
+        let mut text = String::new();
+        archive.by_name("project.json")?.read_to_string(&mut text)?;
+        serde_json::from_str(&text)?
+    };
+    for layer in manifest["layers"].as_array_mut().unwrap() {
+        layer.as_object_mut().unwrap().remove("blend_mode");
+    }
+    let mut pixels = Vec::new();
+    archive.by_name("pixels.rgba")?.read_to_end(&mut pixels)?;
+    let mut rebuilt = ZipWriter::new(Cursor::new(vec![]));
+    rebuilt.start_file("project.json", SimpleFileOptions::default())?;
+    rebuilt.write_all(serde_json::to_string(&manifest)?.as_bytes())?;
+    rebuilt.start_file("pixels.rgba", SimpleFileOptions::default())?;
+    rebuilt.write_all(&pixels)?;
+    let loaded = load_pxf(rebuilt.finish()?)?;
+    assert_eq!(loaded.editor.layers()[0].blend_mode(), BlendMode::Normal);
+    Ok(())
+}

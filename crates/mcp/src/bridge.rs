@@ -85,6 +85,24 @@ fn tools() -> Vec<Tool> {
             json!({"proposal_id":id}),
             &["proposal_id"],
         ),
+        tool(
+            "export_custom",
+            "Render the shared document to PNG, GIF or a sprite sheet with optional scale, \
+             background, frame range and sheet columns. Returns base64 image data.",
+            json!({
+                "document_id":id,
+                "kind":{"type":"string","enum":["png","gif","sheet"]},
+                "scale_percent":{"type":"integer","minimum":1},
+                "custom_width":{"type":"integer","minimum":1},
+                "custom_height":{"type":"integer","minimum":1},
+                "background":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4},
+                "frame_from":index,
+                "frame_to":index,
+                "columns":{"type":"integer","minimum":1},
+                "naming":{"type":"string"}
+            }),
+            &["document_id", "kind"],
+        ),
     ]
 }
 

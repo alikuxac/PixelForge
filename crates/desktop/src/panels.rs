@@ -1,13 +1,14 @@
 use crate::{
     PixelForgeApp, TOOLS,
     help::shortcut,
+    i18n::tr,
     icons::{Icon, action},
 };
 use eframe::egui::{
     self, Align, Align2, Button, Color32, FontId, Frame, Layout, Margin, Rect, RichText, Sense,
     Stroke, Ui, vec2,
 };
-use pixelforge_engine::{Edit, MAX_LAYER_NAME_CHARS, Point, Selection, Transform};
+use pixelforge_engine::{BlendMode, Edit, MAX_LAYER_NAME_CHARS, Point, Selection, Transform};
 
 pub(super) const ACCENT: Color32 = Color32::from_rgb(255, 189, 104);
 pub(super) const MINT: Color32 = Color32::from_rgb(98, 220, 194);
@@ -64,13 +65,20 @@ const CHROME: Color32 = Color32::from_rgb(25, 30, 42);
 impl PixelForgeApp {
     fn menu_bar(&mut self, ui: &mut Ui) {
         ui.scope(|ui| {
-            ui.set_max_width(200.);
+            // Five menus (File, Edit, View, Help, Language) need a little more
+            // room than four did; the toolbar buttons follow after this scope.
+            ui.set_max_width(240.);
             egui::MenuBar::new().ui(ui, |ui| {
                 self.file_menu(ui);
-                ui.menu_button("Edit", |ui| {
+                ui.menu_button(tr("menu.edit"), |ui| {
                     for (name, key, redo, enabled) in [
-                        ("Undo", "Ctrl+Z", false, self.editor.can_undo()),
-                        ("Redo", "Ctrl+Shift+Z", true, self.editor.can_redo()),
+                        (tr("menu.undo"), "Ctrl+Z", false, self.editor.can_undo()),
+                        (
+                            tr("menu.redo"),
+                            "Ctrl+Shift+Z",
+                            true,
+                            self.editor.can_redo(),
+                        ),
                     ] {
                         if ui
                             .add_enabled(enabled, Button::new(name).shortcut_text(shortcut(key)))
@@ -81,8 +89,31 @@ impl PixelForgeApp {
                         }
                     }
                     ui.separator();
+                    let has_selection = self.editor.selection().is_some();
+                    for (name, key, action) in [
+                        (tr("menu.cut"), "Ctrl+X", 0),
+                        (tr("menu.copy"), "Ctrl+C", 1),
+                        (tr("menu.paste"), "Ctrl+V", 2),
+                    ] {
+                        let enabled = match action {
+                            0 | 1 => has_selection,
+                            _ => self.clipboard.is_some(),
+                        };
+                        if ui
+                            .add_enabled(enabled, Button::new(name).shortcut_text(shortcut(key)))
+                            .clicked()
+                        {
+                            match action {
+                                0 => self.cut(),
+                                1 => self.copy(),
+                                _ => self.paste(),
+                            }
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
                     if ui
-                        .add(Button::new("Select all").shortcut_text(shortcut("Ctrl+A")))
+                        .add(Button::new(tr("menu.select_all")).shortcut_text(shortcut("Ctrl+A")))
                         .clicked()
                     {
                         self.select_all();
@@ -91,7 +122,7 @@ impl PixelForgeApp {
                     if ui
                         .add_enabled(
                             self.editor.selection().is_some(),
-                            Button::new("Deselect").shortcut_text(shortcut("Ctrl+D")),
+                            Button::new(tr("menu.deselect")).shortcut_text(shortcut("Ctrl+D")),
                         )
                         .clicked()
                     {
@@ -99,29 +130,30 @@ impl PixelForgeApp {
                         ui.close();
                     }
                 });
-                ui.menu_button("View", |ui| {
+                ui.menu_button(tr("menu.view"), |ui| {
                     if ui
-                        .add(egui::Button::new("Fit canvas").shortcut_text("Home"))
+                        .add(egui::Button::new(tr("menu.fit_canvas")).shortcut_text("Home"))
                         .clicked()
                     {
                         self.view.fit = true;
                         ui.close();
                     }
-                    ui.checkbox(&mut self.view.grid, "Pixel grid");
-                    ui.checkbox(&mut self.mirror[0], "Mirror X");
-                    ui.checkbox(&mut self.mirror[1], "Mirror Y");
+                    ui.checkbox(&mut self.view.grid, tr("view.pixel_grid"));
+                    ui.checkbox(&mut self.view.tile, tr("view.tile"));
+                    ui.checkbox(&mut self.mirror[0], tr("view.mirror_x"));
+                    ui.checkbox(&mut self.mirror[1], tr("view.mirror_y"));
                     ui.separator();
-                    ui.checkbox(&mut self.show_tools, "Tools");
-                    ui.checkbox(&mut self.show_colors, "Colors");
-                    ui.checkbox(&mut self.show_layers, "Layers");
-                    ui.checkbox(&mut self.show_frames, "Frames / timeline");
+                    ui.checkbox(&mut self.show_tools, tr("view.tools"));
+                    ui.checkbox(&mut self.show_colors, tr("view.colors"));
+                    ui.checkbox(&mut self.show_layers, tr("view.layers"));
+                    ui.checkbox(&mut self.show_frames, tr("view.frames_timeline"));
                     ui.separator();
                     if ui
                         .add(
                             egui::Button::new(if self.hide_panels {
-                                "Show panels"
+                                tr("view.show_panels")
                             } else {
-                                "Hide panels"
+                                tr("view.hide_panels")
                             })
                             .shortcut_text("F4"),
                         )
@@ -132,6 +164,7 @@ impl PixelForgeApp {
                     }
                 });
                 self.help_menu(ui);
+                self.language_menu(ui);
             });
         });
         ui.separator();
@@ -208,7 +241,7 @@ impl PixelForgeApp {
         if action(
             ui,
             Icon::Grid,
-            if wide { "Grid" } else { "" },
+            if wide { tr("label.grid") } else { "" },
             "Toggle pixel grid  ·  G",
             true,
             self.view.grid,
@@ -217,9 +250,31 @@ impl PixelForgeApp {
         {
             self.view.grid = !self.view.grid;
         }
+        if action(
+            ui,
+            Icon::Tile,
+            if wide { tr("view.tile") } else { "" },
+            "Tile the canvas and wrap strokes across edges  ·  T",
+            true,
+            self.view.tile,
+        )
+        .clicked()
+        {
+            self.view.tile = !self.view.tile;
+        }
         for (i, icon, label, tip) in [
-            (0, Icon::MirrorX, "Mirror X", "Reflect left and right"),
-            (1, Icon::MirrorY, "Mirror Y", "Reflect top and bottom"),
+            (
+                0,
+                Icon::MirrorX,
+                tr("view.mirror_x"),
+                "Reflect left and right",
+            ),
+            (
+                1,
+                Icon::MirrorY,
+                tr("view.mirror_y"),
+                "Reflect top and bottom",
+            ),
         ] {
             if action(
                 ui,
@@ -235,7 +290,16 @@ impl PixelForgeApp {
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if action(ui, Icon::Fit, "Fit", "Center and fit  ·  Home", true, false).clicked() {
+            if action(
+                ui,
+                Icon::Fit,
+                tr("label.fit"),
+                "Center and fit  ·  Home",
+                true,
+                false,
+            )
+            .clicked()
+            {
                 self.view.fit = true;
             }
             if action(
@@ -298,12 +362,12 @@ impl PixelForgeApp {
                     .on_hover_text(&self.status);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.dirty() {
-                            ui.colored_label(ACCENT, "Unsaved")
+                            ui.colored_label(ACCENT, tr("status.unsaved"))
                                 .on_hover_text(shortcut("Save project  ·  Ctrl+S"));
                         } else if self.files.has_path() {
-                            ui.colored_label(MINT, "Saved");
+                            ui.colored_label(MINT, tr("status.saved"));
                         } else {
-                            ui.colored_label(MUTED, "Untitled");
+                            ui.colored_label(MUTED, tr("status.untitled"));
                         }
                     });
                 });
@@ -321,13 +385,17 @@ impl PixelForgeApp {
                             ui.spacing_mut().interact_size.y = 20.;
                             ui.spacing_mut().button_padding.y = 2.;
                         }
+                        // The tool list scrolls on its own so a long list can
+                        // never push the selection controls out of view.
+                        let tools_height = (ui.available_height() - 208.).max(120.);
                         egui::ScrollArea::vertical()
                             .id_salt("tool-list")
-                            .show(ui, |ui| {
-                                self.tool_panel(ui, compact);
-                                ui.separator();
-                                self.selection_panel(ui);
-                            });
+                            .max_height(tools_height)
+                            .show(ui, |ui| self.tool_panel(ui, compact));
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .id_salt("selection-list")
+                            .show(ui, |ui| self.selection_panel(ui));
                     });
             }
             if self.inspector_visible() {
@@ -374,7 +442,7 @@ impl PixelForgeApp {
                     ui.spacing_mut().interact_size.y = 21.;
                 }
                 if self.show_colors {
-                    heading(ui, "COLORS");
+                    heading(ui, tr("panel.colors"));
                     self.colors.ui(ui);
                 }
                 if self.show_colors && self.show_layers {
@@ -387,7 +455,7 @@ impl PixelForgeApp {
     }
 
     fn tool_panel(&mut self, ui: &mut Ui, compact: bool) {
-        heading(ui, "TOOLS");
+        heading(ui, tr("panel.tools"));
         let row_height = if compact { 21. } else { 32. };
         for (tool, name, key) in TOOLS {
             let left = self.tools[0] == tool;
@@ -459,9 +527,11 @@ impl PixelForgeApp {
             );
             if response.clicked() {
                 self.tools[0] = tool;
+                self.crop = None;
             }
             if response.secondary_clicked() {
                 self.tools[1] = tool;
+                self.crop = None;
             }
             response.widget_info(|| {
                 egui::WidgetInfo::selected(
@@ -478,21 +548,63 @@ impl PixelForgeApp {
         if !compact || self.editor.selection().is_none() {
             ui.small("Left or right click to assign");
         }
-        ui.checkbox(&mut self.filled, "Filled shapes");
+        ui.checkbox(&mut self.filled, tr("label.filled_shapes"));
     }
 
     fn selection_panel(&mut self, ui: &mut Ui) {
-        heading(ui, "SELECTION");
+        if let Some(reference) = self.view.reference.as_mut() {
+            heading(ui, tr("panel.reference"));
+            ui.small(&reference.name);
+            ui.checkbox(&mut reference.visible, tr("reference.visible"));
+            ui.horizontal(|ui| {
+                ui.label(tr("reference.opacity"));
+                ui.add(egui::Slider::new(&mut reference.opacity, 0.0..=1.0).show_value(false));
+            });
+            if ui.button(tr("reference.remove")).clicked() {
+                self.view.reference = None;
+                self.status = "Reference image removed".into();
+            }
+            ui.separator();
+        }
+        if let Some(region) = self.crop {
+            heading(ui, tr("panel.crop"));
+            ui.monospace(format!(
+                "{}×{} at {}, {}",
+                region.width, region.height, region.origin.x, region.origin.y
+            ));
+            ui.horizontal(|ui| {
+                if ui
+                    .button(tr("action.apply_crop"))
+                    .on_hover_text(shortcut("Apply crop  ·  Enter"))
+                    .clicked()
+                {
+                    self.apply_crop();
+                }
+                if ui
+                    .button(tr("action.cancel"))
+                    .on_hover_text(shortcut("Cancel crop  ·  Esc"))
+                    .clicked()
+                {
+                    self.crop = None;
+                    self.status = "Crop cancelled".into();
+                }
+            });
+            ui.separator();
+        }
+        heading(ui, tr("panel.selection"));
         ui.horizontal(|ui| {
             if ui
-                .button("Select all")
+                .button(tr("label.select_all"))
                 .on_hover_text(shortcut("Ctrl+A"))
                 .clicked()
             {
                 self.select_all();
             }
             if ui
-                .add_enabled(self.editor.selection().is_some(), Button::new("Deselect"))
+                .add_enabled(
+                    self.editor.selection().is_some(),
+                    Button::new(tr("menu.deselect")),
+                )
                 .on_hover_text(shortcut("Ctrl+D"))
                 .clicked()
             {
@@ -502,7 +614,7 @@ impl PixelForgeApp {
         let cel = self.editor.cel();
         let origin = cel.offset();
         if (origin != Point::default() || [cel.width(), cel.height()] != self.size)
-            && ui.button("Select cel")
+            && ui.button(tr("label.select_cel"))
                 .on_hover_text("Select the whole layer, including off-canvas pixels. Use arrow keys to move it back.")
                 .clicked()
         {
@@ -554,12 +666,12 @@ impl PixelForgeApp {
                 );
             });
             ui.horizontal(|ui| {
-                if ui.button("Resize").clicked() {
+                if ui.button(tr("action.resize")).clicked() {
                     let [width, height] = self.resize;
                     self.apply(Edit::Transform(Transform::Resize { width, height }));
                 }
                 if ui
-                    .button("Clear")
+                    .button(tr("action.clear"))
                     .on_hover_text("Clear selected pixels  ·  Delete")
                     .clicked()
                 {
@@ -574,11 +686,11 @@ impl PixelForgeApp {
         ui.horizontal(|ui| {
             let center = ui.allocate_space(vec2(18., 18.)).1.center();
             Icon::Layers.paint(ui, center, 18., MUTED, MINT);
-            heading(ui, "LAYERS");
+            heading(ui, tr("panel.layers"));
             ui.colored_label(MUTED, self.editor.layers().len().to_string());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .button("+ Layer")
+                    .button(tr("label.add_layer"))
                     .on_hover_text(shortcut("New layer  ·  Ctrl+Shift+N"))
                     .clicked()
                 {
@@ -648,41 +760,75 @@ impl PixelForgeApp {
                 for (index, layer) in self.editor.layers().iter().enumerate().rev() {
                     ui.push_id(index, |ui| {
                         ui.horizontal(|ui| {
-                            let label = Button::new(layer.name())
-                                .selected(index == self.editor.active_layer())
-                                .truncate();
-                            if ui
-                                .add_sized([ui.available_width() - 95., 26.], label)
-                                .on_hover_text(layer.name())
+                            // Lay the controls out from the right edge so the
+                            // name takes whatever space is left. Fixed offsets
+                            // clipped the blend button once its label grew
+                            // (longer translations, wider fonts).
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (eye, label) = if layer.visible() {
+                                    (Icon::Eye, "Hide")
+                                } else {
+                                    (Icon::Hidden, "Show")
+                                };
+                                let (lock, tip) = if layer.locked() {
+                                    (Icon::Lock, "Unlock layer")
+                                } else {
+                                    (Icon::Unlock, "Lock layer")
+                                };
+                                let blend_label = match layer.blend_mode() {
+                                    BlendMode::Normal => tr("blend.normal"),
+                                    BlendMode::Multiply => tr("blend.multiply"),
+                                    BlendMode::Screen => tr("blend.screen"),
+                                    BlendMode::Overlay => tr("blend.overlay"),
+                                    BlendMode::Darken => tr("blend.darken"),
+                                    BlendMode::Lighten => tr("blend.lighten"),
+                                    BlendMode::ColorDodge => tr("blend.color_dodge"),
+                                    BlendMode::ColorBurn => tr("blend.color_burn"),
+                                    BlendMode::Difference => tr("blend.difference"),
+                                    BlendMode::Exclusion => tr("blend.exclusion"),
+                                };
+                                let next = match layer.blend_mode() {
+                                    BlendMode::Normal => BlendMode::Multiply,
+                                    BlendMode::Multiply => BlendMode::Screen,
+                                    BlendMode::Screen => BlendMode::Overlay,
+                                    BlendMode::Overlay => BlendMode::Darken,
+                                    BlendMode::Darken => BlendMode::Lighten,
+                                    BlendMode::Lighten => BlendMode::ColorDodge,
+                                    BlendMode::ColorDodge => BlendMode::ColorBurn,
+                                    BlendMode::ColorBurn => BlendMode::Difference,
+                                    BlendMode::Difference => BlendMode::Exclusion,
+                                    BlendMode::Exclusion => BlendMode::Normal,
+                                };
+                                if ui.button(blend_label).on_hover_text("Blend mode").clicked() {
+                                    chosen = Some((index, Some(Edit::SetBlendMode(next))));
+                                }
+                                if action(ui, lock, "", tip, true, layer.locked()).clicked() {
+                                    chosen = Some((index, Some(Edit::SetLocked(!layer.locked()))));
+                                }
+                                if action(
+                                    ui,
+                                    eye,
+                                    label,
+                                    &format!("{label} {}", layer.name()),
+                                    true,
+                                    !layer.visible(),
+                                )
                                 .clicked()
-                            {
-                                chosen = Some((index, None));
-                            }
-                            let (eye, label) = if layer.visible() {
-                                (Icon::Eye, "Hide")
-                            } else {
-                                (Icon::Hidden, "Show")
-                            };
-                            if action(
-                                ui,
-                                eye,
-                                label,
-                                &format!("{label} {}", layer.name()),
-                                true,
-                                !layer.visible(),
-                            )
-                            .clicked()
-                            {
-                                chosen = Some((index, Some(Edit::SetVisible(!layer.visible()))));
-                            }
-                            let (lock, tip) = if layer.locked() {
-                                (Icon::Lock, "Unlock layer")
-                            } else {
-                                (Icon::Unlock, "Lock layer")
-                            };
-                            if action(ui, lock, "", tip, true, layer.locked()).clicked() {
-                                chosen = Some((index, Some(Edit::SetLocked(!layer.locked()))));
-                            }
+                                {
+                                    chosen =
+                                        Some((index, Some(Edit::SetVisible(!layer.visible()))));
+                                }
+                                let name = Button::new(layer.name())
+                                    .selected(index == self.editor.active_layer())
+                                    .truncate();
+                                if ui
+                                    .add_sized([ui.available_width(), 26.], name)
+                                    .on_hover_text(layer.name())
+                                    .clicked()
+                                {
+                                    chosen = Some((index, None));
+                                }
+                            });
                         });
                     });
                 }
@@ -704,7 +850,7 @@ impl PixelForgeApp {
                         .desired_width(148.0)
                         .char_limit(MAX_LAYER_NAME_CHARS),
                 );
-                if ui.button("Rename").clicked()
+                if ui.button(tr("action.rename")).clicked()
                     || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                 {
                     let name = self.name.trim().to_owned();
@@ -712,7 +858,7 @@ impl PixelForgeApp {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Opacity");
+                ui.label(tr("label.opacity"));
                 let mut value = self.opacity.unwrap_or_else(|| self.layer().opacity());
                 ui.spacing_mut().slider_width = 122.0;
                 let response = ui.add(egui::Slider::new(&mut value, 0..=255).show_value(false));
@@ -726,6 +872,25 @@ impl PixelForgeApp {
                     self.apply(Edit::SetOpacity(value));
                 }
             });
+        });
+    }
+
+    /// Language picker. Switching updates the session immediately, saves the
+    /// choice, and loads a CJK fallback font when one is needed.
+    fn language_menu(&mut self, ui: &mut Ui) {
+        let current = crate::i18n::language();
+        ui.menu_button(tr("menu.language"), |ui| {
+            for language in crate::i18n::Language::ALL {
+                if ui
+                    .selectable_label(language == current, language.name())
+                    .clicked()
+                {
+                    crate::i18n::set_language(language);
+                    crate::fonts::apply(ui.ctx(), language);
+                    self.translator = crate::i18n::Translator::new(language);
+                    ui.close();
+                }
+            }
         });
     }
 }

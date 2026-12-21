@@ -41,13 +41,20 @@ Tool icons and selection controls are on the left, colors and layers on the righ
 
 | Action | Controls |
 |---|---|
+| Start screen | Opens at launch: new project, open project, or a recent project (File > Start screen reopens it) |
+| Language | **Language** menu: English, Tiếng Việt, 简体中文, 日本語, 한국어, Español, Français, Deutsch, Português, Русский. Starts in English each launch; the choice lasts for the session |
 | Draw / erase / fill | `P` Pencil, `E` Eraser, `B` Bucket |
 | Draw a shape | Drag with `L` Line, `R` Rectangle, `O` Ellipse |
+| Crop canvas | Drag with `C` Crop, then `Enter` to apply or `Esc` to cancel |
 | Mirror strokes | `Mirror X`, `Mirror Y` (both for four-way symmetry) |
+| Tile mode | `T` repeats the canvas and wraps strokes across edges for seamless tiles |
+| Reference image | File > Load reference image… shows a tracing overlay behind the artwork |
 | Sample / swap colors | `I` Picker, `X` swap |
 | Zoom / pan | Wheel or `+` / `−`; middle-drag or `Space` + left-drag; `Home` fits canvas |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
 | Select all / deselect | `Ctrl+A` / `Ctrl+D` |
+| Selection shapes | Drag with `M` Select, `Q` Ellipse select, `S` Lasso, or click with `W` Wand |
+| Cut / copy / paste | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` |
 | Add layer / frame | `Ctrl+Shift+N` / `F` |
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Export PNG | `Ctrl+E` |
@@ -131,7 +138,7 @@ Proposed edits are validated before applying and each accepted batch applies as 
 - **Rendering:** wgpu (DirectX 12 on Windows, Metal on macOS), nearest-neighbor sampling
 - **Pixel engine:** custom Rust RGBA buffers and integer drawing algorithms
 - **Async:** Tokio
-- **MCP:** official Rust MCP SDK (`rmcp`), same six tools over Streamable HTTP (localhost, default port `4417`) or stdio bridge
+- **MCP:** official Rust MCP SDK (`rmcp`), same seven tools over Streamable HTTP (localhost, default port `4417`) or stdio bridge
 - **Project storage:** versioned ZIP archive with JSON metadata and lossless pixel data
 
 External MCP clients manage their own providers and can forward shared artwork. PixelForge warns the artist before sharing; the deferred assistant keeps its own credential storage separate.
@@ -152,11 +159,11 @@ PixelForge is at `0.0.1`. Everything here is subject to change before `1.0.0`.
 
 | Area | Planned |
 |---|---|
-| Core editor | Drawing, eraser, bucket, eyedropper, lines/shapes, zoom/pan/grid/mirror, selections, layers, animation frames/timing/tags, HSV/RGBA colors, undo/redo, recovery |
+| Core editor | Start screen with recent projects, 10 UI languages, drawing, eraser, bucket, eyedropper, lines/shapes, zoom/pan/grid/mirror, selections (rectangle, ellipse, lasso, wand), crop, cut/copy/paste, tile mode, reference image, layers, animation frames/timing/tags, HSV/RGBA colors, brightness/contrast, color balance, undo/redo, recovery |
 | Import / export | PXO import, PNG import, PNG/sprite sheet/GIF export, native `.pxf` save |
 | Custom export | Output size/scale, canvas crop, background color, frame range and naming for PNG, sprite sheet and GIF (like Pixelorama) |
 | Animation | Multiple frames, per-frame duration (ms), onion skin preview, tags/loops, playback controls, sprite sheet and GIF export |
-| MCP sharing | Streamable HTTP (localhost, default `4417`) + stdio bridge, six tools, opt-in per document, proposals wait for review |
+| MCP sharing | Streamable HTTP (localhost, default `4417`) + stdio bridge, seven tools (including `export_custom`), opt-in per document, proposals wait for review |
 | Auto-accept proposals | Apply AI/agent edits without manual Accept/Reject (toggle in MCP panel) |
 | Deferred / not yet | Built-in AI assistant, provider credentials, model discovery, agent profile import |
 

@@ -12,7 +12,10 @@ mod native;
 mod pxo;
 
 pub use anyhow::Result;
-pub use images::{export_gif, export_png, export_sheet, import_png, write_png};
+pub use images::{
+    ExportConfig, FrameRange, ScaleMode, export_gif, export_gif_custom, export_png,
+    export_png_custom, export_sheet, export_sheet_custom, import_png, write_png,
+};
 pub use native::{NativeProject, load_pxf, save_pxf};
 pub use pxo::import_pxo;
 

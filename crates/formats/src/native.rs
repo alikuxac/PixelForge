@@ -3,8 +3,8 @@
 use crate::{Result, read_entry};
 use anyhow::{Context, ensure};
 use pixelforge_engine::{
-    Cel, Editor, Frame, FrameCel, LayerInfo, MAX_CEL_PIXELS, MAX_DOCUMENT_PIXELS, MAX_FRAMES,
-    MAX_LAYERS, MAX_TAGS, Point, Project, Rgba, Tag,
+    BlendMode, Cel, Editor, Frame, FrameCel, LayerInfo, MAX_CEL_PIXELS, MAX_DOCUMENT_PIXELS,
+    MAX_FRAMES, MAX_LAYERS, MAX_TAGS, Point, Project, Rgba, Tag,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, Write};
@@ -37,6 +37,9 @@ struct Manifest {
 #[derive(Serialize, Deserialize)]
 struct LayerMeta {
     name: String,
+    // Files written before blend modes existed have no such field.
+    #[serde(default)]
+    blend_mode: BlendMode,
     visible: bool,
     locked: bool,
     opacity: u8,
@@ -77,6 +80,7 @@ pub fn save_pxf(editor: &Editor, palette: &[Rgba], writer: impl Write + Seek) ->
             .into_iter()
             .map(|l| LayerMeta {
                 name: l.name,
+                blend_mode: l.blend_mode,
                 visible: l.visible,
                 locked: l.locked,
                 opacity: l.opacity,
@@ -196,6 +200,7 @@ pub fn load_pxf(reader: impl Read + Seek) -> Result<NativeProject> {
             .into_iter()
             .map(|l| LayerInfo {
                 name: l.name,
+                blend_mode: l.blend_mode,
                 visible: l.visible,
                 locked: l.locked,
                 opacity: l.opacity,

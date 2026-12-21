@@ -4,8 +4,8 @@
 use crate::{Import, Result, read_entry};
 use anyhow::{Context, bail, ensure};
 use pixelforge_engine::{
-    Cel, Editor, Frame, FrameCel, LayerInfo, MAX_CEL_PIXELS, MAX_DOCUMENT_PIXELS, MAX_DURATION_MS,
-    MAX_FRAMES, MAX_LAYERS, MAX_TAGS, Point, Project, Tag,
+    BlendMode, Cel, Editor, Frame, FrameCel, LayerInfo, MAX_CEL_PIXELS, MAX_DOCUMENT_PIXELS,
+    MAX_DURATION_MS, MAX_FRAMES, MAX_LAYERS, MAX_TAGS, Point, Project, Tag,
 };
 use serde::{Deserialize, de::IgnoredAny};
 use std::io::{Read, Seek};
@@ -231,6 +231,7 @@ impl PxoLayer {
             visible: self.visible.unwrap_or(true),
             locked: self.locked,
             opacity: opacity(self.opacity)?,
+            blend_mode: BlendMode::default(),
         })
     }
 }

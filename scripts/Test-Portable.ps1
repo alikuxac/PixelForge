@@ -155,14 +155,14 @@ try {
         $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
         $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
         $tools = (Read-PixelForgeReply $bridge 2).tools
-        $expected = 'get_selection','inspect_document','list_documents','proposal_status','propose_edits','render_preview'
+        $expected = 'export_custom','get_selection','inspect_document','list_documents','proposal_status','propose_edits','render_preview'
         if (Compare-Object $expected $tools.name) { throw 'Unexpected MCP tool list.' }
         $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_documents","arguments":{}}}')
         $listing = Read-PixelForgeReply $bridge 3
         if ($listing.isError -or $listing.structuredContent.documents.Count) { throw 'Expected no shared projects.' }
         $bridge.StandardInput.Close()
         if (!$bridge.WaitForExit(10000) -or $bridge.ExitCode -ne 0) { throw 'MCP bridge failed to shut down.' }
-        Write-Output 'MCP startup, six tools and empty document list passed.'
+        Write-Output 'MCP startup, seven tools and empty document list passed.'
     } finally { Close-PixelForgeCheck $bridge }
 
     if ($LaunchEditor) {

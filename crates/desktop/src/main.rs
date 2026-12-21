@@ -3,7 +3,9 @@
 mod assistant;
 mod colors;
 mod files;
+mod fonts;
 mod help;
+mod i18n;
 mod icons;
 mod panels;
 mod recovery;
@@ -15,6 +17,7 @@ mod tests;
 mod timeline;
 mod tools;
 mod viewport;
+mod welcome;
 #[cfg(windows)]
 mod windows_loop;
 use colors::Colors;
@@ -22,9 +25,10 @@ use eframe::egui::{self, Key};
 #[cfg(not(windows))]
 use eframe::run_native;
 use files::{Dialog, Files, Output};
-use pixelforge_engine::{Cel, Edit, Editor, Layer, Point, Selection, Transform};
+use i18n::{Language, Translator};
+use pixelforge_engine::{Cel, Clipboard, Edit, Editor, Layer, Point, Selection, Transform};
 use timeline::Timeline;
-use tools::{Gesture, TOOLS, Tool};
+use tools::{CropRegion, Gesture, TOOLS, Tool};
 use viewport::Viewport;
 #[cfg(windows)]
 use windows_loop::run_native;
@@ -43,14 +47,20 @@ struct Document {
     name: String,
     opacity: Option<u8>,
     resize: [u32; 2],
+    crop: Option<CropRegion>,
     files: Files,
     timeline: Timeline,
+    /// True only for the blank canvas created at launch, so the first project
+    /// opened from the start screen replaces it instead of adding a tab.
+    launch_canvas: bool,
 }
 struct PixelForgeApp {
     documents: Vec<Document>,
     active: usize,
+    translator: Translator,
     tools: [Tool; 2],
     mirror: [bool; 2],
+    clipboard: Option<Clipboard>,
     recovery: Option<recovery::Recovery>,
     dialog: Option<Dialog>,
     texture_limit: usize,
@@ -58,6 +68,7 @@ struct PixelForgeApp {
     assistant: assistant::Assistant,
     sharing: sharing::Sharing,
     updates: help::Updates,
+    recent: welcome::Recent,
     hide_panels: bool,
     show_tools: bool,
     show_colors: bool,
@@ -95,9 +106,11 @@ impl Document {
             view: Viewport::default(),
             status: "Ready".into(),
             resize: size,
+            crop: None,
             opacity: None,
             files: Files::default(),
             timeline: Timeline::default(),
+            launch_canvas: false,
         }
     }
     fn save_point(&self) -> (u64, usize) {
@@ -114,7 +127,18 @@ impl Document {
             self.resize = [selection.width(), selection.height()];
         }
     }
+    fn apply_crop(&mut self) {
+        let Some(region) = self.crop.take() else {
+            return;
+        };
+        self.apply(Edit::Crop {
+            origin: region.origin,
+            width: region.width,
+            height: region.height,
+        });
+    }
     fn select(&mut self, mask: Option<Selection>) {
+        self.crop = None;
         self.status = match self.editor.set_selection(mask) {
             Ok(()) => {
                 self.sync_dimensions();
@@ -142,10 +166,16 @@ impl Document {
         self.timeline.stop();
         self.timeline.cel_opacity = None;
         self.opacity = None;
+        self.crop = None;
         match self.editor.edit(&edit) {
             Ok(true) => {
-                if matches!(edit, Edit::Transform(_)) {
+                if matches!(edit, Edit::Transform(_) | Edit::Paste { .. }) {
                     self.sync_dimensions();
+                }
+                if matches!(edit, Edit::Crop { .. }) {
+                    self.size = self.editor.canvas_size();
+                    self.resize = self.size;
+                    self.view.fit = true;
                 }
                 self.name = self.layer().name().to_owned();
                 self.timeline.edited(&edit);
@@ -168,6 +198,7 @@ impl Document {
         self.timeline.cel_opacity = None;
         self.gesture = None;
         self.opacity = None;
+        self.crop = None;
         let changed = if redo {
             self.editor.redo()
         } else {
@@ -176,15 +207,66 @@ impl Document {
         if changed {
             self.timeline.reset_loop();
             self.name = self.layer().name().to_owned();
+            self.size = self.editor.canvas_size();
+            self.resize = self.size;
             self.sync_dimensions();
             self.status = if redo { "Redone" } else { "Undone" }.into();
         }
     }
 }
 impl PixelForgeApp {
+    /// Copy the selected pixels of the active cel. The clipboard outlives the
+    /// document it came from, so it survives tab switches and undo.
+    fn copy(&mut self) {
+        match self.editor.copy_selection() {
+            Some(patch) => {
+                let (w, h) = (patch.width(), patch.height());
+                self.clipboard = Some(patch);
+                self.status = format!("Copied {w}×{h}");
+            }
+            None => self.status = "Select pixels to copy".into(),
+        }
+    }
+    fn cut(&mut self) {
+        let Some(patch) = self.editor.copy_selection() else {
+            self.status = "Select pixels to cut".into();
+            return;
+        };
+        let (w, h) = (patch.width(), patch.height());
+        self.clipboard = Some(patch);
+        let revision = self.editor.revision();
+        self.apply(Edit::ClearSelectionPixels);
+        if self.editor.revision() != revision {
+            self.status = format!("Cut {w}×{h}");
+        }
+    }
+    fn paste(&mut self) {
+        let Some(clipboard) = self.clipboard.clone() else {
+            self.status = "Clipboard is empty".into();
+            return;
+        };
+        // Paste in place, pulled inside the canvas if the copied area has since
+        // moved out of it (after a crop or undo).
+        let [width, height] = self.size;
+        let at = Point::new(
+            clipboard
+                .origin()
+                .x
+                .clamp(0, (width as i32 - clipboard.width() as i32).max(0)),
+            clipboard
+                .origin()
+                .y
+                .clamp(0, (height as i32 - clipboard.height() as i32).max(0)),
+        );
+        self.apply(Edit::Paste { clipboard, at });
+    }
     /// Stop sharing the current document when it is replaced or closed.
     fn shortcut(&mut self, key: Key, mods: egui::Modifiers, ctx: &egui::Context) {
         if key == Key::Escape {
+            if self.crop.take().is_some() {
+                self.status = "Crop cancelled".into();
+                return;
+            }
             if self.timeline.playing() {
                 self.timeline.stop();
                 return;
@@ -207,6 +289,9 @@ impl PixelForgeApp {
                 Key::Y => self.history(true),
                 Key::D => self.select(None),
                 Key::A => self.select_all(),
+                Key::C => self.copy(),
+                Key::X => self.cut(),
+                Key::V => self.paste(),
                 Key::N if mods.shift => self.apply(Edit::AddLayer),
                 Key::N => self.request(files::Replace::New(self.size)),
                 Key::O => self.request(files::Replace::OpenDialog),
@@ -222,11 +307,13 @@ impl PixelForgeApp {
         }
         if let Some((tool, _, _)) = TOOLS.iter().find(|row| row.2 == key) {
             self.tools[usize::from(mods.shift)] = *tool;
+            self.crop = None;
             return;
         }
         match key {
             Key::F1 => self.dialog = Some(Dialog::Shortcuts),
             Key::F4 => self.hide_panels = !self.hide_panels,
+            Key::Enter if self.crop.is_some() => self.apply_crop(),
             Key::Enter => self.toggle_playback(),
             Key::F if mods.shift => self.apply(Edit::DuplicateFrame),
             Key::F => self.apply(Edit::AddFrame),
@@ -234,6 +321,7 @@ impl PixelForgeApp {
             Key::Period => self.step_frame(true),
             Key::X => self.colors.swap(),
             Key::G => self.view.grid = !self.view.grid,
+            Key::T => self.view.tile = !self.view.tile,
             Key::Home => self.view.fit = true,
             Key::Minus => self.view.step(-1),
             Key::Plus | Key::Equals => self.view.step(1),
@@ -252,7 +340,9 @@ impl PixelForgeApp {
         }
     }
     fn new(size: [u32; 2]) -> Self {
-        Self::from_document(Document::new(size))
+        let mut app = Self::from_document(Document::new(size));
+        app.documents[0].launch_canvas = true;
+        app
     }
     fn from_document(document: Document) -> Self {
         Self {
@@ -260,6 +350,7 @@ impl PixelForgeApp {
             active: 0,
             tools: [Tool::Pencil, Tool::Eraser],
             mirror: [false; 2],
+            clipboard: None,
             recovery: None,
             dialog: None,
             texture_limit: 4096,
@@ -267,6 +358,8 @@ impl PixelForgeApp {
             assistant: assistant::Assistant::default(),
             sharing: sharing::Sharing::default(),
             updates: help::Updates::default(),
+            recent: welcome::Recent::default(),
+            translator: Translator::new(Language::default()),
             hide_panels: false,
             show_tools: true,
             show_colors: true,
@@ -343,6 +436,7 @@ fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-test")) {
         return smoke::offline_edit().map_err(|err| eframe::Error::AppCreation(err.into()));
     }
+    i18n::init_global(Language::default());
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -356,9 +450,11 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             panels::theme(&cc.egui_ctx);
+            fonts::apply(&cc.egui_ctx, i18n::language());
             let mut app = PixelForgeApp::new([32, 32]);
             app.updates.load_preferences();
             app.enable_recovery(recovery::directory());
+            app.welcome_on_start();
             Ok(Box::new(app))
         }),
     );

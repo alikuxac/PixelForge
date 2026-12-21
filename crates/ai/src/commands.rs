@@ -2,7 +2,7 @@
 //! insert frames/layers, and transform pixels, but cannot unlock layers or
 //! invoke arbitrary editor actions.
 use anyhow::{Result, ensure};
-use pixelforge_engine::{Command, Edit, Point, Rgba};
+use pixelforge_engine::{Command, Edit, Point, Rgba, Selection};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -70,6 +70,83 @@ enum Operation {
     Duration {
         ms: u32,
     },
+    Crop {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
+    CopyRegion {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        dx: i32,
+        dy: i32,
+    },
+    SelectRect {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+    },
+    SelectEllipse {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+    },
+    SelectLasso {
+        points: Vec<i32>,
+    },
+    Deselect {},
+    ClearSelection {},
+    BrightnessContrast {
+        brightness: i32,
+        contrast: i32,
+    },
+    ColorBalance {
+        red: i32,
+        green: i32,
+        blue: i32,
+    },
+    HueSaturation {
+        hue: i32,
+        saturation: i32,
+    },
+    TiledPixel {
+        x: i32,
+        y: i32,
+        color: String,
+    },
+    TiledFill {
+        x: i32,
+        y: i32,
+        color: String,
+    },
+    TiledLine {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        color: String,
+    },
+    TiledRectangle {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        color: String,
+        filled: bool,
+    },
+    TiledEllipse {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        color: String,
+        filled: bool,
+    },
 }
 
 /// Strict Structured Outputs requires a closed object with every field required
@@ -82,12 +159,12 @@ pub fn edit_schema() -> Value {
     fn variant(ops: &[&str], fields: &[&str]) -> Value {
         let mut properties = json!({"op":{"type":"string","enum":ops}});
         for &field in fields {
-            let kind = match field {
-                "color" | "from" | "to" | "name" => "string",
-                "filled" => "boolean",
-                _ => "integer",
+            properties[field] = match field {
+                "color" | "from" | "to" | "name" => json!({"type":"string"}),
+                "filled" => json!({"type":"boolean"}),
+                "points" => json!({"type":"array","items":{"type":"integer"}}),
+                _ => json!({"type":"integer"}),
             };
-            properties[field] = json!({"type":kind});
         }
         closed(properties)
     }
@@ -102,8 +179,29 @@ pub fn edit_schema() -> Value {
         variant(&["replace_color"], &["from", "to"]),
         variant(&["move"], &["dx", "dy"]),
         variant(&["add_layer"], &["name"]),
-        variant(&["add_frame", "duplicate_frame"], &[]),
+        variant(
+            &[
+                "add_frame",
+                "duplicate_frame",
+                "deselect",
+                "clear_selection",
+            ],
+            &[],
+        ),
         variant(&["duration"], &["ms"]),
+        variant(&["crop"], &["x", "y", "width", "height"]),
+        variant(&["copy_region"], &["x", "y", "x2", "y2", "dx", "dy"]),
+        variant(&["select_rect", "select_ellipse"], &["x", "y", "x2", "y2"]),
+        variant(&["select_lasso"], &["points"]),
+        variant(&["brightness_contrast"], &["brightness", "contrast"]),
+        variant(&["color_balance"], &["red", "green", "blue"]),
+        variant(&["hue_saturation"], &["hue", "saturation"]),
+        variant(&["tiled_pixel", "tiled_fill"], &["x", "y", "color"]),
+        variant(&["tiled_line"], &["x", "y", "x2", "y2", "color"]),
+        variant(
+            &["tiled_rectangle", "tiled_ellipse"],
+            &["x", "y", "x2", "y2", "color", "filled"],
+        ),
     ];
     closed(
         json!({"summary":{"type":"string"}, "commands":{"type":"array","items":{"anyOf":items}}}),
@@ -129,7 +227,8 @@ pub(crate) struct Edits {
     pub count: usize,
 }
 
-pub(crate) fn parse(text: &str, [width, height]: [u32; 2]) -> Result<Edits> {
+pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Result<Edits> {
+    let [width, height] = [width_canvas, height_canvas];
     ensure!(text.len() <= 512 * 1024, "The edit response is too large.");
     // Serde also supports positional struct arrays. The wire schema only allows objects.
     ensure!(
@@ -157,6 +256,19 @@ pub(crate) fn parse(text: &str, [width, height]: [u32; 2]) -> Result<Edits> {
         ensure!(
             (x as u32) < width && (y as u32) < height,
             "A drawing coordinate is outside the canvas."
+        );
+        Ok(Point::new(x, y))
+    };
+    // Tiled strokes may cross the canvas edge, so they accept coordinates just
+    // outside it and wrap; plain strokes must stay inside the canvas.
+    let tiled_point = |x: i32, y: i32| -> Result<Point> {
+        let [w, h] = [width_canvas as i64, height_canvas as i64];
+        ensure!(
+            i64::from(x) >= -w
+                && i64::from(x) <= 2 * w
+                && i64::from(y) >= -h
+                && i64::from(y) <= 2 * h,
+            "A tiled coordinate is too far outside the canvas."
         );
         Ok(Point::new(x, y))
     };
@@ -250,6 +362,193 @@ pub(crate) fn parse(text: &str, [width, height]: [u32; 2]) -> Result<Edits> {
             AddFrame {} => Edit::AddFrame,
             DuplicateFrame {} => Edit::DuplicateFrame,
             Duration { ms } => Edit::SetDuration(ms),
+            Crop {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                ensure!(
+                    x >= 0
+                        && y >= 0
+                        && width > 0
+                        && height > 0
+                        && (x as u32).saturating_add(width) <= width_canvas
+                        && (y as u32).saturating_add(height) <= height_canvas,
+                    "Crop rectangle is outside the canvas."
+                );
+                Edit::Crop {
+                    origin: Point::new(x, y),
+                    width,
+                    height,
+                }
+            }
+            CopyRegion {
+                x,
+                y,
+                x2,
+                y2,
+                dx,
+                dy,
+            } => {
+                let (from, to) = (point(x, y)?, point(x2, y2)?);
+                let region_width = from.x.abs_diff(to.x) + 1;
+                let region_height = from.y.abs_diff(to.y) + 1;
+                ensure!(
+                    region_width <= width_canvas && region_height <= height_canvas,
+                    "Copy region exceeds canvas dimensions."
+                );
+                ensure!(
+                    dx.unsigned_abs() <= width_canvas && dy.unsigned_abs() <= height_canvas,
+                    "Copy offset exceeds canvas dimensions."
+                );
+                Edit::CopyRegion {
+                    from: Point::new(from.x.min(to.x), from.y.min(to.y)),
+                    to: Point::new(from.x.min(to.x) + dx, from.y.min(to.y) + dy),
+                    width: region_width,
+                    height: region_height,
+                }
+            }
+            SelectRect { x, y, x2, y2 } => {
+                let (a, b) = (point(x, y)?, point(x2, y2)?);
+                Edit::SetSelection(Some(
+                    Selection::rectangle(a, b).map_err(|err| anyhow::anyhow!(err.to_string()))?,
+                ))
+            }
+            SelectEllipse { x, y, x2, y2 } => {
+                let (a, b) = (point(x, y)?, point(x2, y2)?);
+                Edit::SetSelection(Some(
+                    Selection::ellipse(a, b).map_err(|err| anyhow::anyhow!(err.to_string()))?,
+                ))
+            }
+            SelectLasso { points } => {
+                ensure!(
+                    points.len() % 2 == 0 && (6..=2048).contains(&points.len()),
+                    "select_lasso needs 3 to 1024 x,y pairs."
+                );
+                let mut path = Vec::with_capacity(points.len() / 2);
+                for pair in points.chunks_exact(2) {
+                    path.push(point(pair[0], pair[1])?);
+                }
+                Edit::SetSelection(Some(
+                    Selection::lasso(&path).map_err(|err| anyhow::anyhow!(err.to_string()))?,
+                ))
+            }
+            Deselect {} => Edit::SetSelection(None),
+            ClearSelection {} => Edit::ClearSelectionPixels,
+            BrightnessContrast {
+                brightness,
+                contrast,
+            } => {
+                ensure!(
+                    (-100..=100).contains(&brightness) && (-100..=100).contains(&contrast),
+                    "Brightness and contrast must be between -100 and 100."
+                );
+                Edit::AdjustBrightnessContrast {
+                    brightness,
+                    contrast,
+                }
+            }
+            ColorBalance { red, green, blue } => {
+                ensure!(
+                    (-100..=100).contains(&red)
+                        && (-100..=100).contains(&green)
+                        && (-100..=100).contains(&blue),
+                    "Color balance values must be between -100 and 100."
+                );
+                Edit::AdjustColorBalance { red, green, blue }
+            }
+            HueSaturation { hue, saturation } => {
+                ensure!(
+                    (-180..=180).contains(&hue) && (0..=300).contains(&saturation),
+                    "Hue must be -180..180 and saturation 0..300 percent."
+                );
+                Edit::AdjustColor {
+                    hue_degrees: hue,
+                    saturation_multiplier: saturation as f32 / 100.0,
+                }
+            }
+            TiledPixel { x, y, color: c } => {
+                let p = tiled_point(x, y)?;
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::DrawTiled(vec![Command::Line {
+                    from: p,
+                    to: p,
+                    color: color(&c)?,
+                }]));
+                continue;
+            }
+            TiledFill { x, y, color: c } => {
+                let at = tiled_point(x, y)?;
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::DrawTiled(vec![Command::Fill {
+                    at,
+                    color: color(&c)?,
+                }]));
+                continue;
+            }
+            TiledLine {
+                x,
+                y,
+                x2,
+                y2,
+                color: c,
+            } => {
+                let (from, to) = (tiled_point(x, y)?, tiled_point(x2, y2)?);
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::DrawTiled(vec![Command::Line {
+                    from,
+                    to,
+                    color: color(&c)?,
+                }]));
+                continue;
+            }
+            TiledRectangle {
+                x,
+                y,
+                x2,
+                y2,
+                color: c,
+                filled,
+            } => {
+                let (from, to) = (tiled_point(x, y)?, tiled_point(x2, y2)?);
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::DrawTiled(vec![Command::Rectangle {
+                    from,
+                    to,
+                    color: color(&c)?,
+                    filled,
+                }]));
+                continue;
+            }
+            TiledEllipse {
+                x,
+                y,
+                x2,
+                y2,
+                color: c,
+                filled,
+            } => {
+                let (from, to) = (tiled_point(x, y)?, tiled_point(x2, y2)?);
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::DrawTiled(vec![Command::Ellipse {
+                    from,
+                    to,
+                    color: color(&c)?,
+                    filled,
+                }]));
+                continue;
+            }
         };
         if !draws.is_empty() {
             edits.push(Edit::Draw(std::mem::take(&mut draws)));

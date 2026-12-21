@@ -1,12 +1,12 @@
 //! Layer compositing, frame editing and document-wide history.
 
 use super::{
-    Cel, Command, EngineError, Frame, FrameCel, LayerInfo, MAX_COMMANDS_PER_BATCH,
+    BlendMode, Cel, Command, EngineError, Frame, FrameCel, LayerInfo, MAX_COMMANDS_PER_BATCH,
     MAX_DOCUMENT_PIXELS, MAX_FRAMES, MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES, MAX_LAYER_NAME_CHARS,
     MAX_LAYERS, MAX_RASTER_WORK_PER_BATCH, MAX_TAGS, Point, Project, Rgba, Selection, Tag,
     Transform,
     project::{valid_name, validate_duration},
-    render_command, validate_dimensions,
+    render_command, render_tiled_command, validate_dimensions,
 };
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
@@ -25,6 +25,7 @@ impl Layer {
         Self {
             info: Arc::new(LayerInfo {
                 name,
+                blend_mode: BlendMode::default(),
                 visible: true,
                 locked: false,
                 opacity: 255,
@@ -52,15 +53,63 @@ impl Layer {
     pub fn opacity(&self) -> u8 {
         self.info.opacity
     }
+    pub fn blend_mode(&self) -> BlendMode {
+        self.info.blend_mode
+    }
     pub fn cel(&self) -> &Cel {
         &self.cel
     }
 }
 
-/// An atomic document edit applied to the current layer unless stated otherwise.
+/// A rectangular patch of pixels lifted from a selection. Unselected cells keep
+/// their mask bit clear so a sparse wand selection pastes back with its holes.
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Clipboard {
+    origin: Point,
+    width: u32,
+    height: u32,
+    pixels: Vec<Rgba>,
+    mask: Vec<bool>,
+}
+
+impl Clipboard {
+    /// The document position the patch was copied from.
+    pub const fn origin(&self) -> Point {
+        self.origin
+    }
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn pixels(&self) -> &[Rgba] {
+        &self.pixels
+    }
+    pub fn mask(&self) -> &[bool] {
+        &self.mask
+    }
+}
+
+/// An atomic document edit applied to the current layer unless stated otherwise.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Draw(Vec<Command>),
+    /// Draw commands with toroidal wrapping: a stroke crossing a canvas edge
+    /// continues on the opposite edge, so tiles stay seamless.
+    DrawTiled(Vec<Command>),
+    /// Replace the selection without changing pixels. Useful for proposals that
+    /// select a region before a later edit in the same batch.
+    SetSelection(Option<Selection>),
+    /// Copy a canvas-space rectangle of the active cel to another position.
+    /// The source is read before anything is written, so overlapping copies
+    /// behave like a clipboard paste.
+    CopyRegion {
+        from: Point,
+        to: Point,
+        width: u32,
+        height: u32,
+    },
     /// Replace exact RGBA matches in the active cel, clipped to any selection.
     ReplaceColor {
         from: Rgba,
@@ -80,6 +129,28 @@ pub enum Edit {
     SetVisible(bool),
     SetLocked(bool),
     SetOpacity(u8),
+    /// Change the layer blend mode.
+    SetBlendMode(BlendMode),
+    /// Adjust hue (degrees) and saturation (multiplier) of nontransparent
+    /// pixels, clipped to any selection.
+    AdjustColor {
+        hue_degrees: i32,
+        saturation_multiplier: f32,
+    },
+    /// Scale brightness and contrast of nontransparent pixels, clipped to any
+    /// selection. Brightness is a -100..100 percentage shift; contrast is a
+    /// -100..100 percentage around mid grey.
+    AdjustBrightnessContrast {
+        brightness: i32,
+        contrast: i32,
+    },
+    /// Shift red, green and blue independently, clipped to any selection.
+    /// Each channel is a -100..100 percentage of its own range.
+    AdjustColorBalance {
+        red: i32,
+        green: i32,
+        blue: i32,
+    },
     RenameLayer(String),
     SetCelOpacity(u8),
     /// Insert a blank frame after the current one, inheriting its duration.
@@ -94,6 +165,21 @@ pub enum Edit {
     DeleteTag(usize),
     Transform(Transform),
     ClearSelectionPixels,
+    /// Replace the active cel's pixels under the clipboard mask with the copied
+    /// patch, anchored at `at`. Pixels outside the canvas are dropped, and the
+    /// pasted region becomes the selection so it can be moved right away.
+    Paste {
+        clipboard: Clipboard,
+        at: Point,
+    },
+    /// Shrink the canvas to an inclusive document-space rectangle and re-origin
+    /// every cel so the rectangle's top-left becomes (0, 0). Pixels outside the
+    /// rectangle are discarded; pixels inside keep their exact RGBA bytes.
+    Crop {
+        origin: Point,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Edit {
@@ -105,7 +191,13 @@ impl Edit {
                 | Self::Outline(_)
                 | Self::MovePixels(_)
                 | Self::Transform(_)
+                | Self::AdjustColor { .. }
+                | Self::AdjustBrightnessContrast { .. }
+                | Self::AdjustColorBalance { .. }
                 | Self::ClearSelectionPixels
+                | Self::Paste { .. }
+                | Self::DrawTiled(_)
+                | Self::CopyRegion { .. }
         )
     }
 }
@@ -120,6 +212,7 @@ struct TimelineFrame {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DocumentState {
     content_id: u64,
+    canvas: [u32; 2],
     frames: Vec<TimelineFrame>,
     tags: Arc<Vec<Tag>>,
     active_frame: usize,
@@ -176,7 +269,8 @@ impl DocumentState {
     // A batch may add and then remove a layer. Ignore internal counters when
     // deciding whether the result warrants an undo entry and a new save point.
     fn same_content(&self, other: &Self) -> bool {
-        self.active_frame == other.active_frame
+        self.canvas == other.canvas
+            && self.active_frame == other.active_frame
             && self.active_layer == other.active_layer
             && self.tags == other.tags
             && self.frames == other.frames
@@ -227,7 +321,7 @@ impl DocumentState {
 struct Change {
     before: DocumentState,
     after: DocumentState,
-    selection: Option<(Selection, Selection)>,
+    selection: Option<(Option<Selection>, Option<Selection>)>,
     bytes: usize,
 }
 
@@ -310,7 +404,7 @@ impl EditSnapshot {
     }
 
     pub fn prepare_batch(&self, edits: &[Edit]) -> Result<PreparedBatch, EngineError> {
-        PreparedBatch::prepare(&self.state, self.canvas, self.target.clone(), edits)
+        PreparedBatch::prepare(&self.state, self.target.clone(), edits)
     }
 }
 
@@ -321,14 +415,13 @@ pub struct PreparedBatch {
     target: EditTarget,
     canvas: [u32; 2],
     state: DocumentState,
-    selection_delta: Option<(Selection, Selection)>,
+    selection_delta: Option<(Option<Selection>, Option<Selection>)>,
     history_bytes: Option<usize>,
 }
 
 impl PreparedBatch {
     fn prepare(
         before: &DocumentState,
-        canvas: [u32; 2],
         target: EditTarget,
         edits: &[Edit],
     ) -> Result<PreparedBatch, EngineError> {
@@ -340,10 +433,17 @@ impl PreparedBatch {
         let mut transforms_selection = false;
         for edit in edits {
             count = count.saturating_add(match edit {
-                Edit::Draw(commands) => commands.len().max(1),
+                Edit::Draw(commands) | Edit::DrawTiled(commands) => commands.len().max(1),
                 _ => 1,
             });
-            transforms_selection |= matches!(edit, Edit::Transform(_) | Edit::MovePixels(_));
+            transforms_selection |= matches!(
+                edit,
+                Edit::Transform(_)
+                    | Edit::MovePixels(_)
+                    | Edit::Crop { .. }
+                    | Edit::Paste { .. }
+                    | Edit::SetSelection(_)
+            );
         }
         validate_command_count(count)?;
 
@@ -351,11 +451,11 @@ impl PreparedBatch {
         let mut selection = target.selection.clone();
         let mut work = RasterWork::default();
         for edit in edits {
-            apply_edit(&mut state, &mut selection, canvas, edit, &mut work)?;
+            apply_edit(&mut state, &mut selection, edit, &mut work)?;
         }
         let changed = !before.same_content(&state) || target.selection != selection;
         let selection_delta = if transforms_selection {
-            target.selection.clone().zip(selection)
+            Some((target.selection.clone(), selection))
         } else {
             None
         };
@@ -366,7 +466,7 @@ impl PreparedBatch {
         }
         Ok(PreparedBatch {
             target,
-            canvas,
+            canvas: state.canvas,
             state,
             selection_delta,
             history_bytes,
@@ -379,6 +479,9 @@ impl PreparedBatch {
 
     pub const fn has_changes(&self) -> bool {
         self.history_bytes.is_some()
+    }
+    pub const fn canvas_size(&self) -> [u32; 2] {
+        self.canvas
     }
     pub const fn active_frame(&self) -> usize {
         self.state.active_frame
@@ -399,10 +502,10 @@ impl PreparedBatch {
         self.state.layers()
     }
     pub fn selection(&self) -> Option<&Selection> {
-        self.selection_delta
-            .as_ref()
-            .map(|(_, after)| after)
-            .or(self.target.selection.as_ref())
+        match &self.selection_delta {
+            Some((_, after)) => after.as_ref(),
+            None => self.target.selection.as_ref(),
+        }
     }
 }
 
@@ -412,8 +515,6 @@ pub struct Editor {
     // Each live editor and its outstanding requests share this allocation.
     // Moving the editor preserves its identity. Reopening a project creates a new one.
     document: Arc<()>,
-    canvas_width: u32,
-    canvas_height: u32,
     state: DocumentState,
     selection: Option<Selection>,
     revision: u64,
@@ -425,21 +526,18 @@ pub struct Editor {
 impl Editor {
     pub fn new(cel: Cel) -> Self {
         let (width, height) = (cel.width(), cel.height());
-        Self::from_state(
-            width,
-            height,
-            DocumentState {
-                frames: vec![TimelineFrame {
-                    duration_ms: 100,
-                    layers: Arc::new(vec![Layer::new("Layer 1".to_owned(), cel)]),
-                }],
-                active_layer: 0,
-                active_frame: 0,
-                tags: Arc::default(),
-                next_layer_id: 2,
-                content_id: 0,
-            },
-        )
+        Self::from_state(DocumentState {
+            canvas: [width, height],
+            frames: vec![TimelineFrame {
+                duration_ms: 100,
+                layers: Arc::new(vec![Layer::new("Layer 1".to_owned(), cel)]),
+            }],
+            active_layer: 0,
+            active_frame: 0,
+            tags: Arc::default(),
+            next_layer_id: 2,
+            content_id: 0,
+        })
     }
 
     /// Validate a complete document before making any of its cels editable.
@@ -466,25 +564,20 @@ impl Editor {
                 }
             })
             .collect();
-        Ok(Self::from_state(
-            project.width,
-            project.height,
-            DocumentState {
-                frames,
-                tags: Arc::new(project.tags),
-                active_layer: project.active_layer,
-                active_frame: project.active_frame,
-                next_layer_id: infos.len() as u64 + 1,
-                content_id: 0,
-            },
-        ))
+        Ok(Self::from_state(DocumentState {
+            canvas: [project.width, project.height],
+            frames,
+            tags: Arc::new(project.tags),
+            active_layer: project.active_layer,
+            active_frame: project.active_frame,
+            next_layer_id: infos.len() as u64 + 1,
+            content_id: 0,
+        }))
     }
 
-    fn from_state(canvas_width: u32, canvas_height: u32, state: DocumentState) -> Self {
+    fn from_state(state: DocumentState) -> Self {
         Self {
             document: Arc::new(()),
-            canvas_width,
-            canvas_height,
             state,
             selection: None,
             revision: 0,
@@ -497,8 +590,8 @@ impl Editor {
     /// A saveable snapshot sharing the immutable pixel buffers with the editor.
     pub fn project(&self) -> Project {
         Project {
-            width: self.canvas_width,
-            height: self.canvas_height,
+            width: self.state.canvas[0],
+            height: self.state.canvas[1],
             active_layer: self.active_layer(),
             active_frame: self.active_frame(),
             layers: self
@@ -527,7 +620,7 @@ impl Editor {
     }
 
     pub const fn canvas_size(&self) -> [u32; 2] {
-        [self.canvas_width, self.canvas_height]
+        self.state.canvas
     }
     pub fn tags(&self) -> &[Tag] {
         &self.state.tags
@@ -555,10 +648,11 @@ impl Editor {
     /// Select transparent canvas space around a cropped cel without modifying it.
     pub fn wand(&self, at: Point) -> Result<Selection, EngineError> {
         let cel = self.cel();
-        if cel.covers_canvas(self.canvas_width, self.canvas_height) {
+        let canvas = self.canvas_size();
+        if cel.covers_canvas(canvas[0], canvas[1]) {
             Selection::wand(cel, at)
         } else {
-            Selection::wand(&cel.expanded_to_canvas(self.canvas_size())?, at)
+            Selection::wand(&cel.expanded_to_canvas(canvas)?, at)
         }
     }
     pub fn cel(&self) -> &Cel {
@@ -638,9 +732,35 @@ impl Editor {
         Ok(())
     }
 
+    /// Lift the selected pixels of the active cel into a clipboard patch. Returns
+    /// None when nothing is selected. Unselected cells come back transparent.
+    pub fn copy_selection(&self) -> Option<Clipboard> {
+        let selection = self.selection.as_ref()?;
+        let cel = self.cel();
+        let (width, height) = (selection.width(), selection.height());
+        let mut pixels = vec![[0; 4]; (width as usize) * (height as usize)];
+        for (i, &selected) in selection.mask().iter().enumerate() {
+            if !selected {
+                continue;
+            }
+            let point = Point::new(
+                selection.origin().x + (i as u32 % width) as i32,
+                selection.origin().y + (i as u32 / width) as i32,
+            );
+            pixels[i] = cel.get(point).unwrap_or_default();
+        }
+        Some(Clipboard {
+            origin: selection.origin(),
+            width,
+            height,
+            pixels,
+            mask: selection.mask().to_vec(),
+        })
+    }
+
     /// Draws visible layers bottom-to-top, clipping signed-offset pixels to the fixed canvas.
     pub fn composite(&self) -> Cel {
-        composite_layers(self.layers(), self.canvas_width, self.canvas_height)
+        composite_layers(self.layers(), self.state.canvas[0], self.state.canvas[1])
     }
 
     /// Applies one validated edit and records its complete effects as one undo step.
@@ -652,7 +772,7 @@ impl Editor {
     /// Stage edits in order on a single copy-on-write snapshot. Each edit sees
     /// earlier frame, layer and selection changes. Any error discards all of them.
     pub fn prepare_batch(&self, edits: &[Edit]) -> Result<PreparedBatch, EngineError> {
-        PreparedBatch::prepare(&self.state, self.canvas_size(), self.edit_target(), edits)
+        PreparedBatch::prepare(&self.state, self.edit_target(), edits)
     }
 
     /// Commit the validated preview once, provided its destination is unchanged.
@@ -670,7 +790,7 @@ impl Editor {
         let before = std::mem::replace(&mut self.state, batch.state);
         self.state.content_id = self.revision;
         if let Some((_, after)) = &batch.selection_delta {
-            self.selection = Some(after.clone());
+            self.selection = after.clone();
         }
         self.undo.push_back(Change {
             before,
@@ -712,13 +832,7 @@ impl Editor {
     pub fn preview_edit(&self, edit: &Edit) -> Result<EditPreview, EngineError> {
         let mut state = self.state.clone();
         let mut selection = self.selection.clone();
-        apply_edit(
-            &mut state,
-            &mut selection,
-            self.canvas_size(),
-            edit,
-            &mut RasterWork::default(),
-        )?;
+        apply_edit(&mut state, &mut selection, edit, &mut RasterWork::default())?;
         if matches!(
             edit,
             Edit::DeleteLayer | Edit::DeleteFrame | Edit::MergeDown
@@ -727,7 +841,7 @@ impl Editor {
         {
             return Err(EngineError::HistoryLimit);
         }
-        let canvas = composite_layers(state.layers(), self.canvas_width, self.canvas_height);
+        let canvas = composite_layers(state.layers(), state.canvas[0], state.canvas[1]);
         Ok(EditPreview {
             state,
             selection,
@@ -744,7 +858,7 @@ impl Editor {
         };
         self.state = change.before.clone();
         if let Some((before, _)) = &change.selection {
-            self.selection = Some(before.clone());
+            self.selection = before.clone();
         }
         self.revision += 1;
         self.redo.push(change);
@@ -760,7 +874,7 @@ impl Editor {
         };
         self.state = change.after.clone();
         if let Some((_, after)) = &change.selection {
-            self.selection = Some(after.clone());
+            self.selection = after.clone();
         }
         self.revision += 1;
         self.undo.push_back(change);
@@ -795,7 +909,7 @@ fn history_cost(
     before: &DocumentState,
     after: &DocumentState,
     edits: &[Edit],
-    selection: Option<&(Selection, Selection)>,
+    selection: Option<&(Option<Selection>, Option<Selection>)>,
 ) -> usize {
     fn extra_bytes(state: &DocumentState, other: &DocumentState) -> usize {
         let mut layers: HashSet<_> = other
@@ -821,7 +935,9 @@ fn history_cost(
         }
         bytes
     }
-    let masks = selection.map_or(0, |(a, b)| a.mask().len() + b.mask().len());
+    let masks = selection.map_or(0, |(a, b)| {
+        a.as_ref().map_or(0, |s| s.mask().len()) + b.as_ref().map_or(0, |s| s.mask().len())
+    });
     let frames = (before.frames.len() + after.frames.len()) * size_of::<TimelineFrame>();
     // A stroke can replace just one cel and its frame's layer list. Charge
     // their full size instead of walking every cel of a long animation.
@@ -864,11 +980,10 @@ impl RasterWork {
 fn apply_edit(
     state: &mut DocumentState,
     selection: &mut Option<Selection>,
-    canvas: [u32; 2],
     edit: &Edit,
     work: &mut RasterWork,
 ) -> Result<(), EngineError> {
-    let [canvas_width, canvas_height] = canvas;
+    let [canvas_width, canvas_height] = state.canvas;
     let active = state.active_layer;
     let layer = &state.layers()[active];
     if layer.locked()
@@ -890,8 +1005,61 @@ fn apply_edit(
     }
     match edit {
         Edit::Draw(commands) => {
-            let cel = render_batch(layer, commands, selection.as_ref(), canvas, work)?;
+            let cel = render_batch(layer, commands, selection.as_ref(), state.canvas, work)?;
             state.replace_active(cel)?;
+        }
+        Edit::DrawTiled(commands) => {
+            let cel = render_tiled_batch(layer, commands, selection.as_ref(), state.canvas, work)?;
+            state.replace_active(cel)?;
+        }
+        Edit::CopyRegion {
+            from,
+            to,
+            width,
+            height,
+        } => {
+            if *width == 0 || *height == 0 {
+                return Err(EngineError::InvalidTransform);
+            }
+            work.charge(u64::from(*width) * u64::from(*height))?;
+            let mut cel = layer.cel.expanded_to_canvas(state.canvas)?;
+            let mut copied = Vec::with_capacity((*width as usize) * (*height as usize));
+            for y in 0..*height as i32 {
+                for x in 0..*width as i32 {
+                    let point = Point::new(from.x + x, from.y + y);
+                    copied.push(cel.get(point).unwrap_or_default());
+                }
+            }
+            let mut wrote = false;
+            for y in 0..*height as i32 {
+                for x in 0..*width as i32 {
+                    let point = Point::new(to.x + x, to.y + y);
+                    if point.x < 0
+                        || point.y < 0
+                        || point.x >= canvas_width as i32
+                        || point.y >= canvas_height as i32
+                    {
+                        continue;
+                    }
+                    if let Some(index) = cel.index_of(point) {
+                        cel.pixels[index] = copied[(y as u32 * *width + x as u32) as usize];
+                        wrote = true;
+                    }
+                }
+            }
+            if wrote {
+                state.replace_active(cel)?;
+            }
+        }
+        Edit::SetSelection(value) => {
+            if let Some(mask) = value {
+                let len = validate_dimensions(mask.width(), mask.height(), mask.origin())
+                    .map_err(|_| EngineError::InvalidSelection)?;
+                if mask.mask().len() != len || !mask.mask().iter().any(|selected| *selected) {
+                    return Err(EngineError::InvalidSelection);
+                }
+            }
+            *selection = value.clone();
         }
         Edit::ReplaceColor { from, to } => {
             work.charge(layer.cel.pixels.len() as u64)?;
@@ -900,7 +1068,9 @@ fn apply_edit(
         }
         Edit::Outline(color) => {
             work.charge(layer.cel.pixels.len() as u64)?;
-            let cel = layer.cel.outlined(*color, selection.as_ref(), canvas)?;
+            let cel = layer
+                .cel
+                .outlined(*color, selection.as_ref(), state.canvas)?;
             if cel.pixels.len() > layer.cel.pixels.len() {
                 work.charge(cel.pixels.len() as u64)?;
             }
@@ -911,7 +1081,6 @@ fn apply_edit(
                 return apply_edit(
                     state,
                     selection,
-                    canvas,
                     &Edit::Transform(Transform::Move(*delta)),
                     work,
                 );
@@ -986,6 +1155,98 @@ fn apply_edit(
         Edit::SetVisible(value) => state.update_layer_info(|info| info.visible = *value),
         Edit::SetLocked(value) => state.update_layer_info(|info| info.locked = *value),
         Edit::SetOpacity(value) => state.update_layer_info(|info| info.opacity = *value),
+        Edit::SetBlendMode(mode) => state.update_layer_info(|info| info.blend_mode = *mode),
+        Edit::AdjustColor {
+            hue_degrees,
+            saturation_multiplier,
+        } => {
+            work.charge(layer.cel.pixels.len() as u64)?;
+            let cel = layer.cel();
+            let pixels = cel.pixels();
+            let width = cel.width() as usize;
+            let offset_x = cel.offset().x;
+            let offset_y = cel.offset().y;
+            let mut new_pixels = Vec::with_capacity(pixels.len());
+            for (i, &pixel) in pixels.iter().enumerate() {
+                if pixel[3] == 0 {
+                    new_pixels.push(pixel);
+                    continue;
+                }
+                let x = offset_x + (i % width) as i32;
+                let y = offset_y + (i / width) as i32;
+                if selection
+                    .as_ref()
+                    .is_none_or(|mask| mask.contains(Point::new(x, y)))
+                {
+                    new_pixels.push(adjust_hue_saturation(
+                        pixel,
+                        *hue_degrees,
+                        *saturation_multiplier,
+                    ));
+                } else {
+                    new_pixels.push(pixel);
+                }
+            }
+            let new_cel = Cel::from_pixels(cel.width(), cel.height(), cel.offset(), new_pixels)?;
+            state.replace_active(new_cel)?;
+        }
+        Edit::AdjustBrightnessContrast {
+            brightness,
+            contrast,
+        } => {
+            work.charge(layer.cel.pixels.len() as u64)?;
+            let cel = layer.cel();
+            let pixels = cel.pixels();
+            let width = cel.width() as usize;
+            let offset_x = cel.offset().x;
+            let offset_y = cel.offset().y;
+            let mut new_pixels = Vec::with_capacity(pixels.len());
+            for (i, &pixel) in pixels.iter().enumerate() {
+                if pixel[3] == 0 {
+                    new_pixels.push(pixel);
+                    continue;
+                }
+                let x = offset_x + (i % width) as i32;
+                let y = offset_y + (i / width) as i32;
+                if selection
+                    .as_ref()
+                    .is_none_or(|mask| mask.contains(Point::new(x, y)))
+                {
+                    new_pixels.push(adjust_brightness_contrast(pixel, *brightness, *contrast));
+                } else {
+                    new_pixels.push(pixel);
+                }
+            }
+            let new_cel = Cel::from_pixels(cel.width(), cel.height(), cel.offset(), new_pixels)?;
+            state.replace_active(new_cel)?;
+        }
+        Edit::AdjustColorBalance { red, green, blue } => {
+            work.charge(layer.cel.pixels.len() as u64)?;
+            let cel = layer.cel();
+            let pixels = cel.pixels();
+            let width = cel.width() as usize;
+            let offset_x = cel.offset().x;
+            let offset_y = cel.offset().y;
+            let mut new_pixels = Vec::with_capacity(pixels.len());
+            for (i, &pixel) in pixels.iter().enumerate() {
+                if pixel[3] == 0 {
+                    new_pixels.push(pixel);
+                    continue;
+                }
+                let x = offset_x + (i % width) as i32;
+                let y = offset_y + (i / width) as i32;
+                if selection
+                    .as_ref()
+                    .is_none_or(|mask| mask.contains(Point::new(x, y)))
+                {
+                    new_pixels.push(adjust_color_balance(pixel, *red, *green, *blue));
+                } else {
+                    new_pixels.push(pixel);
+                }
+            }
+            let new_cel = Cel::from_pixels(cel.width(), cel.height(), cel.offset(), new_pixels)?;
+            state.replace_active(new_cel)?;
+        }
         Edit::RenameLayer(name) => {
             if !valid_name(name) {
                 return Err(EngineError::InvalidLayerName);
@@ -997,7 +1258,7 @@ fn apply_edit(
             if matches!(edit, Edit::AddFrame) {
                 work.charge(u64::from(canvas_width) * u64::from(canvas_height))?;
             }
-            insert_frame(state, canvas, matches!(edit, Edit::DuplicateFrame))?
+            insert_frame(state, state.canvas, matches!(edit, Edit::DuplicateFrame))?
         }
         Edit::DeleteFrame => delete_frame(state)?,
         Edit::MoveFrame(target) => {
@@ -1048,6 +1309,69 @@ fn apply_edit(
             let current = selection.as_ref().ok_or(EngineError::InvalidSelection)?;
             work.charge(current.mask().len().max(layer.cel.pixels.len()) as u64)?;
             current.clear(Arc::make_mut(&mut state.active_mut().cel));
+        }
+        Edit::Paste { clipboard, at } => {
+            work.charge(clipboard.pixels.len() as u64)?;
+            let mut cel = layer.cel.expanded_to_canvas(state.canvas)?;
+            let mut mask = vec![false; clipboard.mask.len()];
+            let width = clipboard.width as usize;
+            for (i, &selected) in clipboard.mask.iter().enumerate() {
+                if !selected {
+                    continue;
+                }
+                let point = Point::new(at.x + (i % width) as i32, at.y + (i / width) as i32);
+                if point.x < 0
+                    || point.y < 0
+                    || point.x >= canvas_width as i32
+                    || point.y >= canvas_height as i32
+                {
+                    continue;
+                }
+                if let Some(index) = cel.index_of(point) {
+                    cel.pixels[index] = clipboard.pixels[i];
+                    mask[i] = true;
+                }
+            }
+            // A paste that lands entirely off canvas leaves the document alone.
+            if !mask.iter().any(|selected| *selected) {
+                return Ok(());
+            }
+            state.replace_active(cel)?;
+            *selection = Selection::from_mask(*at, clipboard.width, clipboard.height, mask).ok();
+        }
+        Edit::Crop {
+            origin,
+            width,
+            height,
+        } => {
+            let [canvas_width, canvas_height] = state.canvas;
+            let inside = origin.x >= 0
+                && origin.y >= 0
+                && *width > 0
+                && *height > 0
+                && i64::from(origin.x) + i64::from(*width) <= i64::from(canvas_width)
+                && i64::from(origin.y) + i64::from(*height) <= i64::from(canvas_height);
+            if !inside {
+                return Err(EngineError::InvalidCrop);
+            }
+            if *origin == Point::default() && [*width, *height] == state.canvas {
+                return Ok(());
+            }
+            let visits: u64 = state
+                .all_layers()
+                .map(|layer| layer.cel.pixels.len() as u64)
+                .sum();
+            work.charge(visits)?;
+            for frame in &mut state.frames {
+                let layers = Arc::make_mut(&mut frame.layers);
+                for layer in layers.iter_mut() {
+                    layer.cel = Arc::new(layer.cel.cropped_to(*origin, *width, *height)?);
+                }
+            }
+            state.canvas = [*width, *height];
+            *selection = selection
+                .as_ref()
+                .and_then(|mask| mask.cropped(*origin, *width, *height));
         }
     }
     Ok(())
@@ -1246,6 +1570,55 @@ fn render_batch(
     Ok(result)
 }
 
+/// Draw on a canvas-sized copy so wrapped strokes cannot touch off-canvas
+/// pixels, then write the canvas area back into the layer's cel.
+fn render_tiled_batch(
+    layer: &Layer,
+    commands: &[Command],
+    selection: Option<&Selection>,
+    canvas: [u32; 2],
+    work: &mut RasterWork,
+) -> Result<Cel, EngineError> {
+    if layer.locked() {
+        return Err(EngineError::LockedLayer);
+    }
+    if !layer.visible() {
+        return Err(EngineError::HiddenLayer);
+    }
+    validate_command_count(commands.len())?;
+    let cel = layer.cel();
+    // Tiled strokes are allowed to cross the canvas edge, so coordinates
+    // outside the canvas are expected rather than rejected.
+    let [width, height] = canvas;
+    let mut surface = Cel::new(width, height, Point::default())?;
+    for y in 0..height {
+        for x in 0..width {
+            let point = Point::new(x as i32, y as i32);
+            if let Some(pixel) = cel.get(point) {
+                surface.pixels[(y * width + x) as usize] = pixel;
+            }
+        }
+    }
+    let visits = commands.iter().fold(0_u64, |sum, command| {
+        sum.saturating_add(command.estimated_work(&surface))
+    });
+    work.charge(visits.max(surface.pixels.len() as u64))?;
+    for &command in commands {
+        render_tiled_command(&mut surface, command, selection);
+    }
+    let mut result = cel.expanded_to_canvas(canvas)?;
+    let start = result
+        .index_of(Point::default())
+        .expect("expanded cel covers the canvas");
+    for y in 0..height as usize {
+        let row = start + y * result.width as usize;
+        let source = y * width as usize;
+        result.pixels[row..row + width as usize]
+            .copy_from_slice(&surface.pixels[source..source + width as usize]);
+    }
+    Ok(result)
+}
+
 fn composite_layers(layers: &[Layer], width: u32, height: u32) -> Cel {
     let mut output =
         Cel::new(width, height, Point::default()).expect("validated canvas dimensions");
@@ -1303,6 +1676,103 @@ pub fn source_over(destination: Rgba, mut source: Rgba, opacity: u8) -> Rgba {
     }
     output[3] = out_alpha as u8;
     output
+}
+
+/// Shift hue (degrees, wraps at 360) and scale saturation on a straight-alpha
+/// pixel. Fully transparent pixels are returned unchanged.
+pub fn adjust_hue_saturation(pixel: Rgba, hue_degrees: i32, saturation_multiplier: f32) -> Rgba {
+    let r = pixel[0] as f32 / 255.0;
+    let g = pixel[1] as f32 / 255.0;
+    let b = pixel[2] as f32 / 255.0;
+
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let mut h = 0.0;
+    let mut s = 0.0;
+    let l = (max + min) / 2.0;
+
+    if max != min {
+        let d = max - min;
+        s = if l < 0.5 {
+            d / (max + min)
+        } else {
+            d / (2.0 - max - min)
+        };
+        h = if max == r {
+            (g - b) / d + if g < b { 6.0 } else { 0.0 }
+        } else if max == g {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        } * 60.0;
+        if h < 0.0 {
+            h += 360.0;
+        }
+    }
+
+    h = (h + hue_degrees as f32).rem_euclid(360.0);
+    s = (s * saturation_multiplier).clamp(0.0, 1.0);
+
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+
+    let (r2, g2, b2) = match h as i32 {
+        0..=59 => (c, x, 0.0),
+        60..=119 => (x, c, 0.0),
+        120..=179 => (0.0, c, x),
+        180..=239 => (0.0, x, c),
+        240..=299 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+
+    let mut out = [0u8; 4];
+    out[0] = ((r2 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    out[1] = ((g2 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    out[2] = ((b2 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    out[3] = pixel[3];
+    out
+}
+
+/// Shift brightness and contrast on a straight-alpha pixel. Brightness is a
+/// percentage of the channel range; contrast pivots around mid grey. Fully
+/// transparent pixels are returned unchanged.
+pub fn adjust_brightness_contrast(pixel: Rgba, brightness: i32, contrast: i32) -> Rgba {
+    if pixel[3] == 0 {
+        return pixel;
+    }
+    // Standard contrast factor: -100 flattens to mid grey, 0 is identity.
+    let c = (contrast.clamp(-100, 100) as f32 / 100.0).clamp(-1.0, 1.0);
+    let factor = if c >= 0.0 {
+        1.0 / (1.0 - c).max(1e-6)
+    } else {
+        1.0 + c
+    };
+    let shift = brightness.clamp(-100, 100) as f32 / 100.0 * 255.0;
+    let mut out = [0u8; 4];
+    for channel in 0..3 {
+        let value = pixel[channel] as f32 + shift;
+        let adjusted = (value - 127.5) * factor + 127.5;
+        out[channel] = adjusted.round().clamp(0.0, 255.0) as u8;
+    }
+    out[3] = pixel[3];
+    out
+}
+
+/// Shift each colour channel independently. Each value is a percentage of the
+/// channel's own range, so +100 pushes that channel to full and -100 to zero.
+/// Fully transparent pixels are returned unchanged.
+pub fn adjust_color_balance(pixel: Rgba, red: i32, green: i32, blue: i32) -> Rgba {
+    if pixel[3] == 0 {
+        return pixel;
+    }
+    let shift = |value: i32| (value.clamp(-100, 100) as f32 / 100.0 * 255.0).round() as i32;
+    let mut out = [0u8; 4];
+    for (channel, delta) in [red, green, blue].into_iter().enumerate() {
+        out[channel] = (i32::from(pixel[channel]) + shift(delta)).clamp(0, 255) as u8;
+    }
+    out[3] = pixel[3];
+    out
 }
 
 fn merge_cels(bottom: &Layer, top: &Layer) -> Result<Cel, EngineError> {

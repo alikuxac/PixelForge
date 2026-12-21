@@ -14,11 +14,14 @@ pub enum Tool {
     Rect,
     Ellipse,
     Select,
+    EllipseSelect,
+    Lasso,
     Wand,
     Move,
+    Crop,
 }
 
-pub const TOOLS: [(Tool, &str, Key); 10] = [
+pub const TOOLS: [(Tool, &str, Key); 13] = [
     (Tool::Pencil, "Pencil", Key::P),
     (Tool::Eraser, "Eraser", Key::E),
     (Tool::Fill, "Bucket", Key::B),
@@ -27,9 +30,42 @@ pub const TOOLS: [(Tool, &str, Key); 10] = [
     (Tool::Rect, "Rectangle", Key::R),
     (Tool::Ellipse, "Ellipse", Key::O),
     (Tool::Select, "Select", Key::M),
+    (Tool::EllipseSelect, "Ellipse select", Key::Q),
+    (Tool::Lasso, "Lasso", Key::S),
     (Tool::Wand, "Wand", Key::W),
     (Tool::Move, "Move", Key::V),
+    (Tool::Crop, "Crop", Key::C),
 ];
+
+/// Upper bound on lasso path points, so a long drag stays cheap to fill.
+const MAX_LASSO_POINTS: usize = 4096;
+
+/// An inclusive document-space rectangle the canvas will shrink to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CropRegion {
+    pub origin: Point,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl CropRegion {
+    /// Includes both endpoints in any drag direction.
+    pub fn from_corners(from: Point, to: Point) -> Self {
+        let origin = Point::new(from.x.min(to.x), from.y.min(to.y));
+        Self {
+            origin,
+            width: from.x.abs_diff(to.x) + 1,
+            height: from.y.abs_diff(to.y) + 1,
+        }
+    }
+
+    pub fn end(&self) -> Point {
+        Point::new(
+            self.origin.x + self.width as i32 - 1,
+            self.origin.y + self.height as i32 - 1,
+        )
+    }
+}
 
 impl Tool {
     pub fn name(self) -> &'static str {
@@ -47,6 +83,9 @@ pub struct Gesture {
     color: Rgba,
     last: Option<Point>,
     stroke: Vec<Command>,
+    path: Vec<Point>,
+    /// When set, drawing commands wrap across canvas edges.
+    tile: bool,
 }
 
 impl Gesture {
@@ -63,20 +102,44 @@ impl Gesture {
                     color: self.color,
                 });
             }
+            if self.tool == Tool::Lasso
+                && self.path.last() != Some(&point)
+                && self.path.len() < MAX_LASSO_POINTS
+            {
+                self.path.push(point);
+            }
         }
         // Leaving the canvas ends just this freehand segment.
         self.last = point;
     }
 
     pub fn marquee(&self) -> Option<Selection> {
-        (self.tool == Tool::Select)
-            .then(|| Selection::rectangle(self.anchor, self.current).expect("canvas bounds"))
+        match self.tool {
+            Tool::Select => {
+                Some(Selection::rectangle(self.anchor, self.current).expect("canvas bounds"))
+            }
+            Tool::EllipseSelect => Selection::ellipse(self.anchor, self.current).ok(),
+            // A click or a two-point drag has no area to fill.
+            Tool::Lasso => Selection::lasso(&self.path).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn crop_region(&self) -> Option<CropRegion> {
+        (self.tool == Tool::Crop).then(|| CropRegion::from_corners(self.anchor, self.current))
     }
 
     pub fn edit(&self, document: &Document) -> Option<Edit> {
         let (from, to, color, filled) = (self.anchor, self.current, self.color, document.filled);
         let commands = match self.tool {
-            Tool::Select | Tool::Wand | Tool::Pick => return None,
+            Tool::Select
+            | Tool::EllipseSelect
+            | Tool::Lasso
+            | Tool::Wand
+            | Tool::Pick
+            | Tool::Crop => {
+                return None;
+            }
             Tool::Move => {
                 if from == to {
                     return None;
@@ -102,7 +165,12 @@ impl Gesture {
             Tool::Fill => vec![Command::Fill { at: from, color }],
             Tool::Pencil | Tool::Eraser => self.stroke.clone(),
         };
-        Some(Edit::Draw(mirror(commands, document.size, self.mirror)))
+        let commands = mirror(commands, document.size, self.mirror);
+        Some(if self.tile {
+            Edit::DrawTiled(commands)
+        } else {
+            Edit::Draw(commands)
+        })
     }
 }
 
@@ -173,6 +241,9 @@ impl Document {
         mirror: [bool; 2],
     ) {
         self.timeline.stop();
+        if tool != Tool::Crop {
+            self.crop = None;
+        }
         let slot = usize::from(button == PointerButton::Secondary);
         match tool {
             Tool::Pick => {
@@ -196,7 +267,9 @@ impl Document {
                 }
                 return;
             }
-            Tool::Select => (),
+            // Crop resizes the canvas for every layer, so it ignores the active
+            // layer's lock or visibility.
+            Tool::Select | Tool::EllipseSelect | Tool::Lasso | Tool::Crop => (),
             _ if self.layer().locked() || !self.layer().visible() => {
                 self.status = "Unlock and show the active layer to edit it".into();
                 return;
@@ -221,6 +294,8 @@ impl Document {
             color,
             last: None,
             stroke: Vec::new(),
+            path: Vec::new(),
+            tile: self.view.tile,
         };
         gesture.update(Some(point));
         self.gesture = Some(gesture);
@@ -233,8 +308,16 @@ impl Document {
         let Some(gesture) = self.gesture.take() else {
             return;
         };
-        if let Some(mask) = gesture.marquee() {
+        if let Some(region) = gesture.crop_region() {
+            self.crop = Some(region);
+            self.status = format!(
+                "Crop {}×{} at {}, {} · Enter to apply, Esc to cancel",
+                region.width, region.height, region.origin.x, region.origin.y
+            );
+        } else if let Some(mask) = gesture.marquee() {
             self.select(Some(mask));
+        } else if matches!(gesture.tool, Tool::Lasso | Tool::EllipseSelect) {
+            self.status = "Drag a larger area to select".into();
         } else if let Some(edit) = gesture.edit(self) {
             self.apply(edit);
         }

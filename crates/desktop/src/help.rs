@@ -36,20 +36,20 @@ pub fn shortcut(label: &str) -> String {
 
 impl PixelForgeApp {
     pub fn help_menu(&mut self, ui: &mut Ui) {
-        ui.menu_button("Help", |ui| {
+        ui.menu_button(crate::i18n::tr("menu.help"), |ui| {
             if ui
-                .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))
+                .add(egui::Button::new(crate::i18n::tr("help.shortcuts")).shortcut_text("F1"))
                 .clicked()
             {
                 self.dialog = Some(Dialog::Shortcuts);
                 ui.close();
             }
-            if ui.button("Check for Updates…").clicked() {
+            if ui.button(crate::i18n::tr("help.updates")).clicked() {
                 self.updates.start(ui.ctx());
                 self.dialog = Some(Dialog::Updates);
                 ui.close();
             }
-            if ui.button("About PixelForge").clicked() {
+            if ui.button(crate::i18n::tr("help.about")).clicked() {
                 self.dialog = Some(Dialog::About);
                 ui.close();
             }
@@ -92,7 +92,7 @@ impl PixelForgeApp {
                     if ui.button("Keyboard shortcuts").clicked() {
                         *dialog = Dialog::Shortcuts;
                     }
-                    if ui.button("Check for Updates…").clicked() {
+                    if ui.button(crate::i18n::tr("help.updates")).clicked() {
                         self.updates.start(ui.ctx());
                         *dialog = Dialog::Updates;
                     }
@@ -100,7 +100,7 @@ impl PixelForgeApp {
             }
             Dialog::Updates => self.updates.ui(ui),
             Dialog::Shortcuts => {
-                ui.heading("Keyboard shortcuts");
+                ui.heading(crate::i18n::tr("help.shortcuts"));
                 ui.label("Hold Shift with a tool key to assign it to the right mouse button.");
                 egui::ScrollArea::vertical()
                     .max_height(315.)
@@ -122,13 +122,14 @@ impl PixelForgeApp {
                                     ("Undo / Redo", "Ctrl+Z / Ctrl+Shift+Z"),
                                     ("New layer", "Ctrl+Shift+N"),
                                     ("Swap colors", "X"),
+                                    ("Cut / Copy / Paste", "Ctrl+X / Ctrl+C / Ctrl+V"),
                                     ("Select all / Deselect", "Ctrl+A / Ctrl+D"),
                                     ("Nudge selection", "Arrow keys"),
                                     ("Clear pixels", "Delete"),
                                     ("Cancel", "Esc"),
                                     ("Zoom / Fit", "+ or − / Home"),
                                     ("Pan", "Space + drag"),
-                                    ("Pixel grid", "G"),
+                                    ("Pixel grid / Tile mode", "G / T"),
                                     ("Toggle panels", "F4"),
                                     ("Add / Duplicate frame", "F / Shift+F"),
                                     ("Previous / Next frame", ", / ."),

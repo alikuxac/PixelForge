@@ -1,14 +1,15 @@
 //! Lossless, editable document data shared with importers and native project storage.
 
 use crate::{
-    Cel, EngineError, MAX_DOCUMENT_PIXELS, MAX_DURATION_MS, MAX_FRAMES, MAX_LAYER_NAME_CHARS,
-    MAX_LAYERS, MAX_TAGS, Point, validate_dimensions,
+    BlendMode, Cel, EngineError, MAX_DOCUMENT_PIXELS, MAX_DURATION_MS, MAX_FRAMES,
+    MAX_LAYER_NAME_CHARS, MAX_LAYERS, MAX_TAGS, Point, validate_dimensions,
 };
 use std::sync::Arc;
 
 /// Metadata common to all cels on a layer. Layers are ordered bottom to top.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LayerInfo {
+    pub blend_mode: BlendMode,
     pub name: String,
     pub visible: bool,
     pub locked: bool,

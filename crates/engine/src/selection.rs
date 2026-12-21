@@ -48,6 +48,125 @@ impl Selection {
         })
     }
 
+    /// Inclusive ellipse inscribed in the rectangle spanned by both corners.
+    /// Uses the same containment as the ellipse drawing tool so the two agree.
+    pub fn ellipse(from: Point, to: Point) -> Result<Self, EngineError> {
+        let origin = Point::new(from.x.min(to.x), from.y.min(to.y));
+        let width = span(from.x, to.x)?;
+        let height = span(from.y, to.y)?;
+        let len = validate_dimensions(width, height, origin)
+            .map_err(|_| EngineError::InvalidSelection)?;
+        let (left, top, right, bottom) = (0i64, 0i64, width as i64 - 1, height as i64 - 1);
+        // Work in doubled coordinates so half-pixel centers remain exact.
+        let width_squared = i128::from(right - left + (right - left) % 2).pow(2);
+        let height_squared = i128::from(bottom - top + (bottom - top) % 2).pow(2);
+        let boundary = width_squared * height_squared;
+        let contains = |x: i64, y: i64| {
+            let dx = 2 * x - left - right;
+            let dy = 2 * y - top - bottom;
+            // The nearest pixel centers on either axis always belong to the
+            // ellipse, even at the tips of a long, narrow bounding box.
+            dx.abs() <= 1
+                || dy.abs() <= 1
+                || i128::from(dx).pow(2) * height_squared + i128::from(dy).pow(2) * width_squared
+                    <= boundary
+        };
+        let mut mask = Vec::with_capacity(len);
+        for y in top..=bottom {
+            for x in left..=right {
+                mask.push(contains(x, y));
+            }
+        }
+        Self::crop(origin, width, mask).map_err(|_| EngineError::InvalidSelection)
+    }
+
+    /// Even-odd polygon fill through the given pixel centers. Pixels whose
+    /// center lies on an edge are included, so an axis-aligned loop selects the
+    /// same rectangle as [`Selection::rectangle`].
+    pub fn lasso(points: &[Point]) -> Result<Self, EngineError> {
+        if points.len() < 3 {
+            return Err(EngineError::InvalidSelection);
+        }
+        // A collinear or retraced path encloses no area, so reject it rather
+        // than selecting the pixels that happen to sit on its edges.
+        let mut area: i128 = 0;
+        for i in 0..points.len() {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            area += i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y);
+        }
+        if area == 0 {
+            return Err(EngineError::InvalidSelection);
+        }
+        let min_x = points
+            .iter()
+            .map(|p| p.x)
+            .min()
+            .ok_or(EngineError::InvalidSelection)?;
+        let max_x = points
+            .iter()
+            .map(|p| p.x)
+            .max()
+            .ok_or(EngineError::InvalidSelection)?;
+        let min_y = points
+            .iter()
+            .map(|p| p.y)
+            .min()
+            .ok_or(EngineError::InvalidSelection)?;
+        let max_y = points
+            .iter()
+            .map(|p| p.y)
+            .max()
+            .ok_or(EngineError::InvalidSelection)?;
+        let origin = Point::new(min_x, min_y);
+        let width = span(min_x, max_x)?;
+        let height = span(min_y, max_y)?;
+        let len = validate_dimensions(width, height, origin)
+            .map_err(|_| EngineError::InvalidSelection)?;
+        let on_edge = |x: i64, y: i64| {
+            let n = points.len();
+            for i in 0..n {
+                let a = points[i];
+                let b = points[(i + 1) % n];
+                let (ax, ay) = (i64::from(a.x), i64::from(a.y));
+                let (bx, by) = (i64::from(b.x), i64::from(b.y));
+                let cross = (x - ax) * (by - ay) - (y - ay) * (bx - ax);
+                if cross == 0
+                    && x >= ax.min(bx)
+                    && x <= ax.max(bx)
+                    && y >= ay.min(by)
+                    && y <= ay.max(by)
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        let inside = |x: i64, y: i64| {
+            let (px, py) = (x as f64, y as f64);
+            let mut inside = false;
+            let n = points.len();
+            let mut j = n - 1;
+            for i in 0..n {
+                let (xi, yi) = (f64::from(points[i].x), f64::from(points[i].y));
+                let (xj, yj) = (f64::from(points[j].x), f64::from(points[j].y));
+                if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi) {
+                    inside = !inside;
+                }
+                j = i;
+            }
+            inside
+        };
+        let mut mask = Vec::with_capacity(len);
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let (x, y) = (i64::from(x), i64::from(y));
+                mask.push(on_edge(x, y) || inside(x, y));
+            }
+        }
+        Self::crop(origin, width, mask).map_err(|_| EngineError::InvalidSelection)
+    }
+
     /// Selects the four-connected region with exactly the seed's RGBA bytes.
     pub fn wand(cel: &Cel, at: Point) -> Result<Self, EngineError> {
         let seed = cel
@@ -80,6 +199,21 @@ impl Selection {
             }
         }
         Self::crop(cel.offset(), cel.width(), mask)
+    }
+
+    /// Build a mask from a row-major buffer, trimming empty margins.
+    pub(crate) fn from_mask(
+        origin: Point,
+        width: u32,
+        height: u32,
+        mask: Vec<bool>,
+    ) -> Result<Self, EngineError> {
+        let len = validate_dimensions(width, height, origin)
+            .map_err(|_| EngineError::InvalidSelection)?;
+        if mask.len() != len {
+            return Err(EngineError::InvalidSelection);
+        }
+        Self::crop(origin, width, mask)
     }
 
     // Both a wand and a downsampled mask may have empty margins.
@@ -146,6 +280,28 @@ impl Selection {
         (0..i64::from(self.width)).contains(&x)
             && (0..i64::from(self.height)).contains(&y)
             && self.mask[y as usize * self.width as usize + x as usize]
+    }
+
+    /// Intersect the mask with a canvas crop rectangle and re-origin it so the
+    /// rectangle's top-left becomes (0, 0). Returns None when nothing selected
+    /// survives inside the rectangle.
+    pub(super) fn cropped(&self, origin: Point, width: u32, height: u32) -> Option<Self> {
+        let left = self.origin.x.max(origin.x);
+        let top = self.origin.y.max(origin.y);
+        let right = (self.origin.x + (self.width - 1) as i32).min(origin.x + (width - 1) as i32);
+        let bottom = (self.origin.y + (self.height - 1) as i32).min(origin.y + (height - 1) as i32);
+        if right < left || bottom < top {
+            return None;
+        }
+        let (new_width, new_height) = ((right - left + 1) as u32, (bottom - top + 1) as u32);
+        let mut mask = Vec::with_capacity(new_width as usize * new_height as usize);
+        for y in top..=bottom {
+            for x in left..=right {
+                mask.push(self.contains(Point::new(x, y)));
+            }
+        }
+        let relative = Point::new(left - origin.x, top - origin.y);
+        Self::crop(relative, new_width, mask).ok()
     }
 
     pub(super) fn clear(&self, cel: &mut Cel) {

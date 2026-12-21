@@ -11,9 +11,12 @@ use crate::{
     panels::ACCENT,
     review::{Decision, Review},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eframe::egui::{self, Frame, RichText, Ui};
 use pixelforge_ai::Proposal;
 use pixelforge_engine::{EditTarget, Editor};
+use pixelforge_formats as formats;
+use pixelforge_formats::{ExportConfig, FrameRange, ScaleMode};
 use pixelforge_mcp::{Request, Response, pipe::Incoming, pipe::Server};
 use serde_json::json;
 use std::collections::VecDeque;
@@ -129,6 +132,72 @@ impl SharedDocument {
                     read::preview(snapshot, revision, frame).map(Prepared::Preview)
                 });
             }
+            Request::ExportCustom {
+                document_id,
+                kind,
+                scale_percent,
+                custom_width,
+                custom_height,
+                background,
+                frame_from,
+                frame_to,
+                columns,
+                naming,
+            } if document_id == self.id => {
+                let scale = match (scale_percent, custom_width, custom_height) {
+                    (Some(percent), None, None) => ScaleMode::Percent(percent.max(1)),
+                    (None, Some(w), Some(h)) => ScaleMode::Custom {
+                        width: w.max(1),
+                        height: h.max(1),
+                    },
+                    _ => ScaleMode::default(),
+                };
+                let bg = background.unwrap_or([0, 0, 0, 0]);
+                let frame_range = match (frame_from, frame_to) {
+                    (Some(f), Some(t)) => FrameRange::Range { from: f, to: t },
+                    _ => FrameRange::All,
+                };
+                let config = ExportConfig {
+                    scale,
+                    background: bg,
+                    frame_range,
+                    naming: naming.unwrap_or_default(),
+                };
+
+                let mut buf = Vec::new();
+                let result = match kind.as_str() {
+                    "png" => {
+                        let frame = app.editor.active_frame();
+                        formats::export_png_custom(&app.editor, &config, frame, &mut buf)
+                    }
+                    "gif" => formats::export_gif_custom(&app.editor, &config, &mut buf),
+                    "sheet" => {
+                        let cols = columns.unwrap_or(1).max(1);
+                        formats::export_sheet_custom(&app.editor, &config, cols, &mut buf)
+                    }
+                    _ => {
+                        let _ = reply.send(Response::Error(
+                            "Unknown export kind. Use png, gif, or sheet.".into(),
+                        ));
+                        return;
+                    }
+                };
+
+                match result {
+                    Ok(()) => {
+                        let encoded = STANDARD.encode(&buf);
+                        let _ = reply.send(Response::Json(json!({
+                            "kind": kind,
+                            "data_base64": encoded,
+                            "byte_len": buf.len(),
+                        })));
+                    }
+                    Err(err) => {
+                        let _ = reply.send(Response::Error(format!("{err}")));
+                    }
+                }
+                return;
+            }
             Request::ProposeEdits {
                 document_id,
                 revision,
@@ -177,7 +246,7 @@ impl SharedDocument {
                 repaint.request_repaint();
             })
         {
-            let _ = reply.send(Response::Error(err.to_string()));
+            let _ = reply.send(Response::Error(format!("{err}")));
             return;
         }
         self.job = Some(Job {
@@ -354,7 +423,7 @@ impl PixelForgeApp {
         egui::SidePanel::right("mcp")
             .resizable(false).exact_width(width).frame(bar).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.strong("MCP sharing");
+                ui.strong(crate::i18n::tr("mcp.title"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Layers").clicked() { self.sharing.open = false; }
                 });
@@ -371,7 +440,7 @@ impl PixelForgeApp {
                 if !self.sharing.pipe_only {
                     ui.small("Also start a local HTTP server on a free port. Each session gets a new access token.");
                 }
-                if ui.button("Share this document").clicked() {
+                if ui.button(crate::i18n::tr("mcp.share")).clicked() {
                     let repaint = ctx.clone();
                     let wake = move || repaint.request_repaint();
                     let result = if self.sharing.pipe_only { Server::start(wake) } else { Server::start_with_http(wake) };
@@ -388,7 +457,7 @@ impl PixelForgeApp {
             }
             let mut session = self.sharing.session.take().unwrap();
             let stop = ui.horizontal(|ui| {
-                let stop = ui.button("Stop sharing").clicked();
+                let stop = ui.button(crate::i18n::tr("mcp.stop")).clicked();
                 #[cfg(any(windows, target_os = "macos"))]
                 {
                     hide = ui.button("Hide window")
