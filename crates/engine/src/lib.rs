@@ -8,14 +8,19 @@ use std::error::Error as StdError;
 use std::fmt;
 
 mod editor;
+mod effects;
+mod font;
 mod project;
 mod selection;
 pub use editor::{
     Clipboard, Edit, EditPreview, EditSnapshot, EditTarget, Editor, Layer, PreparedBatch,
-    adjust_brightness_contrast, adjust_color_balance, adjust_hue_saturation, source_over,
+    adjust_brightness_contrast, adjust_color_balance, adjust_hue_saturation, blend_pixel,
+    source_over,
 };
+pub use effects::Effect;
+pub use font::{ADVANCE as FONT_ADVANCE, LINE_HEIGHT as FONT_LINE_HEIGHT};
 pub use project::{Frame, FrameCel, LayerInfo, Project, Tag};
-pub use selection::{Selection, Transform};
+pub use selection::{Combine, Selection, Transform};
 
 /// A straight-alpha red, green, blue, alpha pixel.
 pub type Rgba = [u8; 4];
@@ -90,6 +95,7 @@ pub enum EngineError {
     InvalidSelection,
     InvalidCrop,
     InvalidTransform,
+    InvalidEffect,
     InvalidLayer,
     LockedLayer,
     HiddenLayer,
@@ -139,6 +145,7 @@ impl fmt::Display for EngineError {
             Self::InvalidTransform => {
                 f.write_str("transform would produce an invalid selection or cel")
             }
+            Self::InvalidEffect => f.write_str("effect parameter is out of range"),
             Self::InvalidLayer => f.write_str("layer index is out of range"),
             Self::LockedLayer => f.write_str("unlock the layer first"),
             Self::HiddenLayer => f.write_str("show the layer first"),
@@ -231,6 +238,38 @@ impl Cel {
     /// Returns the pixel at a document-space point, or None outside the cel.
     pub fn get(&self, point: Point) -> Option<Rgba> {
         self.index_of(point).map(|index| self.pixels[index])
+    }
+
+    /// Scale the cel by an integer factor with nearest neighbor, keeping its
+    /// signed offset multiplied by the same factor.
+    fn scaled(&self, factor: u32) -> Result<Self, EngineError> {
+        let width = self
+            .width
+            .checked_mul(factor)
+            .ok_or(EngineError::InvalidTransform)?;
+        let height = self
+            .height
+            .checked_mul(factor)
+            .ok_or(EngineError::InvalidTransform)?;
+        let offset = Point::new(
+            self.offset
+                .x
+                .checked_mul(factor as i32)
+                .ok_or(EngineError::InvalidTransform)?,
+            self.offset
+                .y
+                .checked_mul(factor as i32)
+                .ok_or(EngineError::InvalidTransform)?,
+        );
+        let mut pixels = Vec::with_capacity(width as usize * height as usize);
+        for y in 0..height {
+            let sy = (y / factor) as usize;
+            for x in 0..width {
+                let sx = (x / factor) as usize;
+                pixels.push(self.pixels[sy * self.width as usize + sx]);
+            }
+        }
+        Self::from_pixels(width, height, offset, pixels)
     }
 
     fn translate(&mut self, delta: Point) -> Result<(), EngineError> {
@@ -414,6 +453,14 @@ pub enum Command {
         to: Point,
         color: Rgba,
     },
+    /// A stroke stamped with a square brush of `size` pixels centred on every
+    /// point of the line. Size 1 draws the same pixels as `Line`.
+    Brush {
+        from: Point,
+        to: Point,
+        color: Rgba,
+        size: u32,
+    },
     Rectangle {
         from: Point,
         to: Point,
@@ -429,6 +476,27 @@ pub enum Command {
     Fill {
         at: Point,
         color: Rgba,
+        /// Largest per-channel difference that still counts as the seed color.
+        /// Zero matches only the exact RGBA bytes.
+        tolerance: u8,
+    },
+    /// A linear gradient from `from` to `to` across the whole cel, clipped to
+    /// any selection. `dither` adds a 4x4 ordered dither so banding breaks up.
+    Gradient {
+        from: Point,
+        to: Point,
+        start: Rgba,
+        end: Rgba,
+        dither: bool,
+    },
+    /// A quadratic Bezier from `from` to `to` bent toward `control`. The curve
+    /// is sampled and consecutive samples are joined with the same Bresenham
+    /// line the line tool uses, so it stays one pixel wide.
+    Curve {
+        from: Point,
+        to: Point,
+        control: Point,
+        color: Rgba,
     },
 }
 
@@ -436,20 +504,47 @@ impl Command {
     fn needs_expansion(&self, cel: &Cel, [width, height]: [u32; 2]) -> Result<bool, EngineError> {
         let (first, second) = match self {
             Self::Line { from, to, .. }
+            | Self::Brush { from, to, .. }
             | Self::Rectangle { from, to, .. }
-            | Self::Ellipse { from, to, .. } => (*from, Some(*to)),
+            | Self::Ellipse { from, to, .. }
+            | Self::Gradient { from, to, .. }
+            | Self::Curve { from, to, .. } => (*from, Some(*to)),
             Self::Fill { at, .. } => (*at, None),
         };
-        // Flood fills may reach empty canvas pixels even when the seed is inside the cel.
+        // Flood fills and gradients may reach empty canvas pixels even when the
+        // seed is inside the cel.
         let mut expand = matches!(self, Self::Fill { at, .. } if (at.x as u32) < width && (at.y as u32) < height)
             && !cel.covers_canvas(width, height);
-        for point in std::iter::once(first).chain(second) {
+        if matches!(self, Self::Gradient { .. }) && !cel.covers_canvas(width, height) {
+            expand = true;
+        }
+        let control = match self {
+            Self::Curve { control, .. } => Some(*control),
+            _ => None,
+        };
+        for point in std::iter::once(first).chain(second).chain(control) {
             if cel.index_of(point).is_none() {
                 if point.x as u32 >= width || point.y as u32 >= height {
                     return Err(EngineError::CoordinateOutOfBounds { point });
                 }
                 expand = true;
             }
+        }
+        // A brush stamp reaches past its stroke points, so the cel may need to
+        // grow even when every point is already inside it.
+        if let Self::Brush { from, to, size, .. } = self {
+            let pad = i64::from((*size).max(1) / 2);
+            let x0 = (i64::from(from.x.min(to.x)) - pad).max(0);
+            let y0 = (i64::from(from.y.min(to.y)) - pad).max(0);
+            let x1 = (i64::from(from.x.max(to.x)) + pad).min(i64::from(width) - 1);
+            let y1 = (i64::from(from.y.max(to.y)) + pad).min(i64::from(height) - 1);
+            let covered = x0 > x1
+                || y0 > y1
+                || (x0 >= i64::from(cel.offset.x)
+                    && y0 >= i64::from(cel.offset.y)
+                    && x1 < i64::from(cel.offset.x) + i64::from(cel.width)
+                    && y1 < i64::from(cel.offset.y) + i64::from(cel.height));
+            expand |= !covered;
         }
         Ok(expand)
     }
@@ -461,6 +556,12 @@ impl Command {
                 let dy = (i64::from(to.y) - i64::from(from.y)).unsigned_abs();
                 dx.max(dy) + 1
             }
+            Self::Brush { from, to, size, .. } => {
+                let dx = (i64::from(to.x) - i64::from(from.x)).unsigned_abs();
+                let dy = (i64::from(to.y) - i64::from(from.y)).unsigned_abs();
+                let side = u64::from((*size).max(1));
+                (dx.max(dy) + 1).saturating_mul(side.saturating_mul(side))
+            }
             Self::Rectangle { from, to, .. } | Self::Ellipse { from, to, .. } => {
                 let width = u64::from(to.x.abs_diff(from.x)) + 1;
                 let height = u64::from(to.y.abs_diff(from.y)) + 1;
@@ -471,6 +572,10 @@ impl Command {
                 }
             }
             Self::Fill { .. } => u64::from(cel.width) * u64::from(cel.height),
+            Self::Gradient { .. } => u64::from(cel.width) * u64::from(cel.height),
+            Self::Curve {
+                from, to, control, ..
+            } => curve_steps(*from, *to, *control) as u64,
         }
     }
 }
@@ -482,6 +587,17 @@ fn shift_command(command: Command, dx: i32, dy: i32) -> Command {
             from: shift(from),
             to: shift(to),
             color,
+        },
+        Command::Brush {
+            from,
+            to,
+            color,
+            size,
+        } => Command::Brush {
+            from: shift(from),
+            to: shift(to),
+            color,
+            size,
         },
         Command::Rectangle {
             from,
@@ -505,8 +621,37 @@ fn shift_command(command: Command, dx: i32, dy: i32) -> Command {
             color,
             filled,
         },
-        Command::Fill { at, color } => Command::Fill {
+        Command::Fill {
+            at,
+            color,
+            tolerance,
+        } => Command::Fill {
             at: shift(at),
+            color,
+            tolerance,
+        },
+        Command::Gradient {
+            from,
+            to,
+            start,
+            end,
+            dither,
+        } => Command::Gradient {
+            from: shift(from),
+            to: shift(to),
+            start,
+            end,
+            dither,
+        },
+        Command::Curve {
+            from,
+            to,
+            control,
+            color,
+        } => Command::Curve {
+            from: shift(from),
+            to: shift(to),
+            control: shift(control),
             color,
         },
     }
@@ -516,8 +661,13 @@ fn shift_command(command: Command, dx: i32, dy: i32) -> Command {
 /// so anything crossing a canvas edge continues on the opposite edge.
 pub(crate) fn render_tiled_command(cel: &mut Cel, command: Command, selection: Option<&Selection>) {
     let (width, height) = (cel.width as i64, cel.height as i64);
-    if let Command::Fill { at, color } = command {
-        flood_fill_tiled(cel, at, color, selection);
+    if let Command::Fill {
+        at,
+        color,
+        tolerance,
+    } = command
+    {
+        flood_fill_tiled(cel, at, color, tolerance, selection);
         return;
     }
     for oy in [-height, 0, height] {
@@ -527,7 +677,13 @@ pub(crate) fn render_tiled_command(cel: &mut Cel, command: Command, selection: O
     }
 }
 
-fn flood_fill_tiled(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Selection>) {
+fn flood_fill_tiled(
+    cel: &mut Cel,
+    at: Point,
+    color: Rgba,
+    tolerance: u8,
+    selection: Option<&Selection>,
+) {
     let width = cel.width as i64;
     let height = cel.height as i64;
     if width == 0 || height == 0 {
@@ -540,6 +696,7 @@ fn flood_fill_tiled(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Se
     if color == target {
         return;
     }
+    let close = |pixel: Rgba| within_tolerance(pixel, target, tolerance);
     let selected =
         |x: i64, y: i64| selection.is_none_or(|mask| mask.contains(Point::new(x as i32, y as i32)));
     if !selected(start_x, start_y) {
@@ -555,7 +712,7 @@ fn flood_fill_tiled(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Se
             let nx = nx.rem_euclid(width);
             let ny = ny.rem_euclid(height);
             let j = (ny * width + nx) as usize;
-            if cel.pixels[j] == target && selected(nx, ny) {
+            if close(cel.pixels[j]) && selected(nx, ny) {
                 cel.pixels[j] = color;
                 pending.push(j as u32);
             }
@@ -570,6 +727,12 @@ fn flood_fill_tiled(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Se
 fn render_command(cel: &mut Cel, command: Command, selection: Option<&Selection>) {
     match command {
         Command::Line { from, to, color } => draw_line(cel, from, to, color, selection),
+        Command::Brush {
+            from,
+            to,
+            color,
+            size,
+        } => draw_brush(cel, from, to, color, size, selection),
         Command::Rectangle {
             from,
             to,
@@ -582,8 +745,130 @@ fn render_command(cel: &mut Cel, command: Command, selection: Option<&Selection>
             color,
             filled,
         } => draw_shape(cel, from, to, color, filled, true, selection),
-        Command::Fill { at, color } => flood_fill(cel, at, color, selection),
+        Command::Fill {
+            at,
+            color,
+            tolerance,
+        } => flood_fill(cel, at, color, tolerance, selection),
+        Command::Gradient {
+            from,
+            to,
+            start,
+            end,
+            dither,
+        } => draw_gradient(cel, from, to, start, end, dither, selection),
+        Command::Curve {
+            from,
+            to,
+            control,
+            color,
+        } => draw_curve(cel, from, to, control, color, selection),
     }
+}
+
+/// Point on the quadratic Bezier at `t`, rounded to the nearest pixel center.
+fn curve_point(from: Point, to: Point, control: Point, t: f64) -> Point {
+    let u = 1.0 - t;
+    let blend = |a: i32, b: i32, c: i32| {
+        let value = u * u * f64::from(a) + 2.0 * u * t * f64::from(b) + t * t * f64::from(c);
+        value.round() as i32
+    };
+    Point::new(
+        blend(from.x, control.x, to.x),
+        blend(from.y, control.y, to.y),
+    )
+}
+
+/// Samples per curve. Twice the longest control span keeps the joined Bresenham
+/// segments from skipping pixels, and the cap keeps a wild control point cheap.
+fn curve_steps(from: Point, to: Point, control: Point) -> usize {
+    let span = |a: Point, b: Point| {
+        (i64::from(b.x) - i64::from(a.x))
+            .unsigned_abs()
+            .max((i64::from(b.y) - i64::from(a.y)).unsigned_abs())
+    };
+    let longest = span(from, to)
+        .max(span(from, control))
+        .max(span(control, to));
+    (longest as usize * 2).clamp(2, 4096)
+}
+
+fn draw_curve(
+    cel: &mut Cel,
+    from: Point,
+    to: Point,
+    control: Point,
+    color: Rgba,
+    selection: Option<&Selection>,
+) {
+    let steps = curve_steps(from, to, control);
+    let mut previous = from;
+    for step in 1..=steps {
+        let point = curve_point(from, to, control, step as f64 / steps as f64);
+        draw_line(cel, previous, point, color, selection);
+        previous = point;
+    }
+}
+
+/// Linear gradient along the segment `from`..`to`, evaluated at each pixel
+/// center and clamped outside the segment. An ordered 4x4 Bayer threshold
+/// breaks banding when `dither` is set.
+fn draw_gradient(
+    cel: &mut Cel,
+    from: Point,
+    to: Point,
+    start: Rgba,
+    end: Rgba,
+    dither: bool,
+    selection: Option<&Selection>,
+) {
+    let (dx, dy) = (f64::from(to.x - from.x), f64::from(to.y - from.y));
+    let length_squared = dx * dx + dy * dy;
+    if length_squared == 0.0 {
+        return;
+    }
+    const BAYER: [[f64; 4]; 4] = [
+        [0.0 / 16.0, 8.0 / 16.0, 2.0 / 16.0, 10.0 / 16.0],
+        [12.0 / 16.0, 4.0 / 16.0, 14.0 / 16.0, 6.0 / 16.0],
+        [3.0 / 16.0, 11.0 / 16.0, 1.0 / 16.0, 9.0 / 16.0],
+        [15.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0, 5.0 / 16.0],
+    ];
+    let width = cel.width as usize;
+    for (i, pixel) in cel.pixels.iter_mut().enumerate() {
+        let x = (i % width) as i64;
+        let y = (i / width) as i64;
+        if let Some(mask) = selection {
+            let point = Point::new(
+                (i64::from(cel.offset.x) + x) as i32,
+                (i64::from(cel.offset.y) + y) as i32,
+            );
+            if !mask.contains(point) {
+                continue;
+            }
+        }
+        let px = i64::from(cel.offset.x) + x - i64::from(from.x);
+        let py = i64::from(cel.offset.y) + y - i64::from(from.y);
+        let mut t = (px as f64 * dx + py as f64 * dy) / length_squared;
+        if dither {
+            t += (BAYER[(y as usize) % 4][(x as usize) % 4] - 0.5) / 32.0;
+        }
+        let t = t.clamp(0.0, 1.0);
+        let mut out = [0u8; 4];
+        for channel in 0..4 {
+            let value = f64::from(start[channel])
+                + (f64::from(end[channel]) - f64::from(start[channel])) * t;
+            out[channel] = value.round().clamp(0.0, 255.0) as u8;
+        }
+        *pixel = out;
+    }
+}
+
+/// True when every channel of `pixel` is within `tolerance` of `target`.
+fn within_tolerance(pixel: Rgba, target: Rgba, tolerance: u8) -> bool {
+    pixel
+        .iter()
+        .zip(target.iter())
+        .all(|(a, b)| a.abs_diff(*b) <= tolerance)
 }
 
 fn set_pixel(cel: &mut Cel, x: i64, y: i64, color: Rgba, selection: Option<&Selection>) {
@@ -643,6 +928,30 @@ fn draw_line(cel: &mut Cel, from: Point, to: Point, color: Rgba, selection: Opti
         let x = i64::from(point.x) - i64::from(cel.offset.x);
         let y = i64::from(point.y) - i64::from(cel.offset.y);
         set_pixel(cel, x, y, color, selection);
+    });
+}
+
+/// Stamps a square brush along the line. Even sizes extend one pixel further
+/// to the left and up, so the stamp stays anchored on the stroke point.
+fn draw_brush(
+    cel: &mut Cel,
+    from: Point,
+    to: Point,
+    color: Rgba,
+    size: u32,
+    selection: Option<&Selection>,
+) {
+    let size = i64::from(size.max(1));
+    let start = -(size / 2);
+    let end = start + size - 1;
+    line_points(from, to, |point| {
+        let x = i64::from(point.x) - i64::from(cel.offset.x);
+        let y = i64::from(point.y) - i64::from(cel.offset.y);
+        for dy in start..=end {
+            for dx in start..=end {
+                set_pixel(cel, x + dx, y + dy, color, selection);
+            }
+        }
     });
 }
 
@@ -720,7 +1029,7 @@ fn draw_shape(
     }
 }
 
-fn flood_fill(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Selection>) {
+fn flood_fill(cel: &mut Cel, at: Point, color: Rgba, tolerance: u8, selection: Option<&Selection>) {
     let start = cel
         .index_of(at)
         .expect("batch validation checked fill coordinate");
@@ -728,6 +1037,7 @@ fn flood_fill(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Selectio
     if color == target || selection.is_some_and(|mask| !mask.contains(at)) {
         return;
     }
+    let close = |pixel: Rgba| within_tolerance(pixel, target, tolerance);
     let width = cel.width as usize;
     let len = cel.pixels.len();
     let mut pending = vec![start as u32];
@@ -735,7 +1045,7 @@ fn flood_fill(cel: &mut Cel, at: Point, color: Rgba, selection: Option<&Selectio
     while let Some(index) = pending.pop() {
         let i = index as usize;
         let mut visit = |j: usize| {
-            if cel.pixels[j] != target {
+            if !close(cel.pixels[j]) {
                 return;
             }
             if let Some(mask) = selection {

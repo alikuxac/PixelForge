@@ -1580,3 +1580,544 @@ fn default_language_is_english_and_switching_does_not_persist() {
     );
     i18n::init_global(i18n::Language::English);
 }
+
+#[test]
+fn brush_size_widens_a_pencil_stroke_and_undoes_once() {
+    let mut app = PixelForgeApp::new([12, 12]);
+    app.brush_size = 3;
+    app.begin(Primary, Point::new(2, 5));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(6, 5)));
+    app.finish();
+    let color = app.colors.get(0);
+    for x in 2..=6 {
+        for y in 4..=6 {
+            assert_eq!(
+                app.editor.cel().get(Point::new(x, y)),
+                Some(color),
+                "{x},{y}"
+            );
+        }
+    }
+    assert_eq!(app.editor.cel().get(Point::new(2, 3)), Some([0; 4]));
+    assert!(app.editor.undo());
+    assert_eq!(app.editor.cel().get(Point::new(2, 5)), Some([0; 4]));
+}
+
+#[test]
+fn brush_size_one_keeps_single_pixel_strokes() {
+    let mut app = PixelForgeApp::new([12, 12]);
+    assert_eq!(app.brush_size, 1);
+    app.begin(Primary, Point::new(2, 5));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(6, 5)));
+    app.finish();
+    let color = app.colors.get(0);
+    assert_eq!(app.editor.cel().get(Point::new(4, 5)), Some(color));
+    assert_eq!(app.editor.cel().get(Point::new(4, 4)), Some([0; 4]));
+}
+
+#[test]
+fn bucket_tolerance_fills_nearby_colors() {
+    let mut app = PixelForgeApp::new([4, 1]);
+    let base = [100, 100, 100, 255];
+    let near = [108, 100, 100, 255];
+    app.apply(Edit::Draw(vec![
+        pixelforge_engine::Command::Line {
+            from: Point::new(0, 0),
+            to: Point::new(0, 0),
+            color: base,
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(1, 0),
+            to: Point::new(1, 0),
+            color: near,
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(2, 0),
+            to: Point::new(2, 0),
+            color: base,
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(3, 0),
+            to: Point::new(3, 0),
+            color: base,
+        },
+    ]));
+    app.tools[0] = Tool::Fill;
+    app.tolerance = 10;
+    app.colors.set(0, [255, 0, 0, 255]);
+    app.begin(Primary, Point::new(0, 0));
+    assert_eq!(
+        app.editor.cel().get(Point::new(1, 0)),
+        Some([255, 0, 0, 255])
+    );
+    assert_eq!(
+        app.editor.cel().get(Point::new(3, 0)),
+        Some([255, 0, 0, 255])
+    );
+}
+
+#[test]
+fn wand_tolerance_selects_nearby_colors() {
+    let mut app = PixelForgeApp::new([4, 1]);
+    app.apply(Edit::Draw(vec![
+        pixelforge_engine::Command::Line {
+            from: Point::new(0, 0),
+            to: Point::new(0, 0),
+            color: [100, 100, 100, 255],
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(1, 0),
+            to: Point::new(1, 0),
+            color: [108, 100, 100, 255],
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(2, 0),
+            to: Point::new(2, 0),
+            color: [140, 100, 100, 255],
+        },
+    ]));
+    app.tools[0] = Tool::Wand;
+    app.tolerance = 10;
+    app.begin(Primary, Point::new(0, 0));
+    let mask = app.editor.selection().unwrap();
+    assert!(mask.contains(Point::new(0, 0)));
+    assert!(mask.contains(Point::new(1, 0)));
+    assert!(!mask.contains(Point::new(2, 0)));
+}
+
+#[test]
+fn outline_dialog_applies_the_chosen_color_on_click() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([6, 6]);
+    app.apply(Edit::Draw(vec![pixelforge_engine::Command::Line {
+        from: Point::new(2, 2),
+        to: Point::new(2, 2),
+        color: [255, 0, 0, 255],
+    }]));
+    app.dialog = Some(Dialog::Outline([0.0, 0.0, 1.0, 1.0]));
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in ["Outline selection", "Outline color", "Outline"] {
+        bounds(&output, label);
+    }
+    let apply = bounds(&output, "Outline").center();
+    click(&mut app, &ctx, [1160., 780.], apply);
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        app.editor.cel().get(Point::new(1, 2)),
+        Some([0, 0, 255, 255])
+    );
+    assert_eq!(
+        app.editor.cel().get(Point::new(2, 2)),
+        Some([255, 0, 0, 255])
+    );
+}
+
+#[test]
+fn replace_color_dialog_applies_on_click() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([6, 6]);
+    app.apply(Edit::Draw(vec![pixelforge_engine::Command::Line {
+        from: Point::new(2, 2),
+        to: Point::new(2, 2),
+        color: [255, 0, 0, 255],
+    }]));
+    app.dialog = Some(Dialog::ReplaceColor {
+        from: [1.0, 0.0, 0.0, 1.0],
+        to: [0.0, 1.0, 0.0, 1.0],
+    });
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in [
+        "Replace color",
+        "Replace this color",
+        "With this color",
+        "Replace",
+    ] {
+        bounds(&output, label);
+    }
+    let apply = bounds(&output, "Replace").center();
+    click(&mut app, &ctx, [1160., 780.], apply);
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        app.editor.cel().get(Point::new(2, 2)),
+        Some([0, 255, 0, 255])
+    );
+}
+
+#[test]
+fn gradient_tool_drags_a_ramp_between_the_two_colors() {
+    let mut app = PixelForgeApp::new([5, 1]);
+    app.tools[0] = Tool::Gradient;
+    app.colors.set(0, [255, 0, 0, 255]);
+    app.colors.set(1, [0, 0, 255, 255]);
+    app.begin(Primary, Point::new(0, 0));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(4, 0)));
+    app.finish();
+    assert_eq!(
+        app.editor.cel().get(Point::new(0, 0)),
+        Some([255, 0, 0, 255])
+    );
+    assert_eq!(
+        app.editor.cel().get(Point::new(4, 0)),
+        Some([0, 0, 255, 255])
+    );
+    assert!(app.editor.undo());
+    assert_eq!(app.editor.cel().get(Point::new(0, 0)), Some([0; 4]));
+}
+
+#[test]
+fn gradient_dither_flag_reaches_the_engine() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.tools[0] = Tool::Gradient;
+    app.dither = true;
+    app.begin(Primary, Point::new(0, 0));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(7, 7)));
+    app.finish();
+    let dithered = app.editor.cel().clone();
+    let mut plain = PixelForgeApp::new([8, 8]);
+    plain.tools[0] = Tool::Gradient;
+    plain.begin(Primary, Point::new(0, 0));
+    plain
+        .gesture
+        .as_mut()
+        .unwrap()
+        .update(Some(Point::new(7, 7)));
+    plain.finish();
+    assert_ne!(dithered, plain.editor.cel().clone());
+}
+
+#[test]
+fn text_tool_opens_a_dialog_and_stamps_on_apply() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([32, 16]);
+    app.tools[0] = Tool::Text;
+    app.colors.set(0, [255, 0, 0, 255]);
+    app.begin(Primary, Point::new(1, 1));
+    assert!(matches!(app.dialog, Some(Dialog::Text { .. })));
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in ["Add text", "Text", "Scale"] {
+        bounds(&output, label);
+    } // Type into the dialog's text field through the app state, then confirm.
+    if let Some(Dialog::Text { text, .. }) = app.dialog.as_mut() {
+        *text = "A".into();
+    }
+    let apply = bounds(&output, "Apply text").center();
+    click(&mut app, &ctx, [1160., 780.], apply);
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        app.editor.cel().get(Point::new(2, 1)),
+        Some([255, 0, 0, 255])
+    );
+}
+
+#[test]
+fn color_select_tool_selects_disconnected_matches() {
+    let mut app = PixelForgeApp::new([5, 1]);
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    app.apply(Edit::Draw(vec![
+        pixelforge_engine::Command::Line {
+            from: Point::new(0, 0),
+            to: Point::new(0, 0),
+            color: red,
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(1, 0),
+            to: Point::new(1, 0),
+            color: blue,
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(2, 0),
+            to: Point::new(2, 0),
+            color: red,
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(3, 0),
+            to: Point::new(3, 0),
+            color: blue,
+        },
+        pixelforge_engine::Command::Line {
+            from: Point::new(4, 0),
+            to: Point::new(4, 0),
+            color: red,
+        },
+    ]));
+    app.tools[0] = Tool::ColorSelect;
+    app.begin(Primary, Point::new(0, 0));
+    let mask = app.editor.selection().unwrap();
+    assert!(mask.contains(Point::new(0, 0)));
+    assert!(!mask.contains(Point::new(1, 0)));
+    assert!(mask.contains(Point::new(2, 0)));
+    assert!(mask.contains(Point::new(4, 0)));
+}
+
+#[test]
+fn combine_modes_merge_a_new_selection_with_the_old_one() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.tools[0] = Tool::Select;
+    app.begin(Primary, Point::new(0, 0));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(2, 2)));
+    app.finish();
+    app.combine = pixelforge_engine::Combine::Add;
+    app.begin(Primary, Point::new(5, 5));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(7, 7)));
+    app.finish();
+    let mask = app.editor.selection().unwrap();
+    assert!(mask.contains(Point::new(0, 0)));
+    assert!(mask.contains(Point::new(7, 7)));
+
+    app.combine = pixelforge_engine::Combine::Subtract;
+    app.begin(Primary, Point::new(0, 0));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(2, 2)));
+    app.finish();
+    let mask = app.editor.selection().unwrap();
+    assert!(!mask.contains(Point::new(0, 0)));
+    assert!(mask.contains(Point::new(7, 7)));
+}
+
+#[test]
+fn invert_selection_flips_the_mask_over_the_canvas() {
+    let mut app = PixelForgeApp::new([4, 4]);
+    app.tools[0] = Tool::Select;
+    app.begin(Primary, Point::new(1, 1));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(2, 2)));
+    app.finish();
+    app.invert_selection();
+    let mask = app.editor.selection().unwrap();
+    assert!(!mask.contains(Point::new(1, 1)));
+    assert!(mask.contains(Point::new(0, 0)));
+    assert!(mask.contains(Point::new(3, 3)));
+}
+
+#[test]
+fn effects_dialog_lists_every_effect_and_applies_on_click() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([4, 4]);
+    app.apply(Edit::Draw(vec![pixelforge_engine::Command::Line {
+        from: Point::new(0, 0),
+        to: Point::new(0, 0),
+        color: [10, 20, 30, 255],
+    }]));
+    app.dialog = Some(Dialog::Effects(files::EffectChoice {
+        kind: files::EffectKind::Invert,
+        amount: 4,
+        seed: 1,
+    }));
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in [
+        "Image effects",
+        "Invert colors",
+        "Desaturate",
+        "Posterize",
+        "Threshold",
+        "Blur",
+        "Sharpen",
+        "Noise",
+    ] {
+        bounds(&output, label);
+    }
+    let apply = bounds(&output, "Apply effect").center();
+    click(&mut app, &ctx, [1160., 780.], apply);
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        app.editor.cel().get(Point::new(0, 0)),
+        Some([245, 235, 225, 255])
+    );
+}
+
+#[test]
+fn resize_canvas_dialog_changes_the_canvas_size() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([4, 4]);
+    app.dialog = Some(Dialog::ResizeCanvas {
+        width: 6,
+        height: 8,
+        anchor: 0,
+    });
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in [
+        "Resize canvas",
+        "Anchor",
+        "Top left",
+        "Center",
+        "Bottom right",
+    ] {
+        bounds(&output, label);
+    }
+    let apply = bounds(&output, "Resize").center();
+    click(&mut app, &ctx, [1160., 780.], apply);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.size, [6, 8]);
+    assert_eq!(app.editor.canvas_size(), [6, 8]);
+}
+
+#[test]
+fn scale_canvas_dialog_multiplies_the_canvas() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([3, 2]);
+    app.dialog = Some(Dialog::ScaleCanvas { factor: 3 });
+    frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    for label in ["Scale canvas", "Factor"] {
+        bounds(&output, label);
+    }
+    let apply = bounds(&output, "Scale").center();
+    click(&mut app, &ctx, [1160., 780.], apply);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.size, [9, 6]);
+    assert_eq!(app.editor.canvas_size(), [9, 6]);
+}
+
+#[test]
+fn guides_are_display_only_and_clearable() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    let revision = app.editor.revision();
+    let save_point = app.save_point();
+    app.view.guides_x.push(4);
+    app.view.guides_y.push(2);
+    assert_eq!(app.editor.revision(), revision);
+    assert_eq!(app.save_point(), save_point);
+    app.view.guides_x.clear();
+    app.view.guides_y.clear();
+    assert!(app.view.guides_x.is_empty());
+}
+
+#[test]
+fn palette_export_and_import_round_trip_through_the_swatches() {
+    let mut app = PixelForgeApp::new([4, 4]);
+    app.colors.custom = vec![[255, 0, 0, 255], [0, 128, 255, 255]];
+    let text = pixelforge_formats::export_palette(&app.colors.custom, "gpl").unwrap();
+    let parsed = pixelforge_formats::import_palette(&text, "gpl").unwrap();
+    assert_eq!(parsed, app.colors.custom);
+    let hex = pixelforge_formats::export_palette(&app.colors.custom, "hex").unwrap();
+    assert_eq!(
+        pixelforge_formats::import_palette(&hex, "hex").unwrap(),
+        app.colors.custom
+    );
+}
+
+#[test]
+fn curve_tool_takes_three_clicks_and_previews_the_bend() {
+    let mut app = PixelForgeApp::new([9, 9]);
+    app.colors.set(0, [255, 0, 0, 255]);
+    app.tools[0] = Tool::Curve;
+    app.begin(Primary, Point::new(0, 8));
+    assert_eq!(app.status, "Click the curve end");
+    app.begin(Primary, Point::new(8, 8));
+    assert_eq!(app.status, "Click to bend the curve");
+    let draft = app.curve.unwrap();
+    assert_eq!(draft.from, Point::new(0, 8));
+    assert_eq!(draft.to, Point::new(8, 8));
+    // The hover point bends the preview without touching the document.
+    let revision = app.editor.revision();
+    let preview = app
+        .editor
+        .preview_edit(&draft.edit(Point::new(4, 0)))
+        .unwrap();
+    assert_eq!(
+        preview.composite().get(Point::new(4, 4)),
+        Some([255, 0, 0, 255])
+    );
+    assert_eq!(app.editor.revision(), revision);
+    app.begin(Primary, Point::new(4, 0));
+    assert!(app.curve.is_none());
+    assert_eq!(app.editor.revision(), revision + 1);
+    assert_eq!(
+        app.editor.cel().get(Point::new(4, 4)),
+        Some([255, 0, 0, 255])
+    );
+}
+
+#[test]
+fn escape_cancels_a_curve_or_polygon_draft() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([9, 9]);
+    app.tools[0] = Tool::Curve;
+    app.begin(Primary, Point::new(0, 0));
+    app.shortcut(Key::Escape, Modifiers::NONE, &ctx);
+    assert_eq!(app.status, "Curve cancelled");
+    assert!(app.curve.is_none());
+
+    app.tools[0] = Tool::PolygonSelect;
+    app.begin(Primary, Point::new(0, 0));
+    app.shortcut(Key::Escape, Modifiers::NONE, &ctx);
+    assert_eq!(app.status, "Polygon cancelled");
+    assert!(app.polygon.is_none());
+}
+
+#[test]
+fn polygon_select_closes_on_the_first_vertex_or_enter() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.tools[0] = Tool::PolygonSelect;
+    for point in [Point::new(1, 1), Point::new(5, 1), Point::new(1, 5)] {
+        app.begin(Primary, point);
+    }
+    assert_eq!(app.polygon.as_ref().unwrap().points.len(), 3);
+    // Clicking the first vertex again closes the loop.
+    app.begin(Primary, Point::new(1, 1));
+    assert!(app.polygon.is_none());
+    let mask = app.editor.selection().unwrap();
+    assert_eq!(mask.bounds(), (Point::new(1, 1), Point::new(5, 5)));
+    assert!(mask.contains(Point::new(2, 2)));
+    assert!(!mask.contains(Point::new(5, 5)));
+
+    // Enter closes it too.
+    app.select(None);
+    for point in [Point::new(1, 1), Point::new(5, 1), Point::new(1, 5)] {
+        app.begin(Primary, point);
+    }
+    app.shortcut(Key::Enter, Modifiers::NONE, &ctx);
+    assert!(app.polygon.is_none());
+    assert!(app.editor.selection().is_some());
+}
+
+#[test]
+fn paint_select_paints_a_mask_with_the_brush_size() {
+    let mut app = PixelForgeApp::new([8, 8]);
+    let revision = app.editor.revision();
+    app.tools[0] = Tool::PaintSelect;
+    app.brush_size = 3;
+    app.begin(Primary, Point::new(2, 2));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(5, 2)));
+    app.finish();
+    let mask = app.editor.selection().unwrap();
+    assert_eq!(mask.bounds(), (Point::new(1, 1), Point::new(6, 3)));
+    assert!(mask.contains(Point::new(3, 2)));
+    assert!(!mask.contains(Point::new(3, 4)));
+    // Selecting never edits pixels.
+    assert_eq!(app.editor.revision(), revision);
+}
+
+#[test]
+fn the_three_new_tools_are_reachable_by_their_shortcuts() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.shortcut(Key::D, Modifiers::NONE, &ctx);
+    assert_eq!(app.tools[0], Tool::Curve);
+    app.shortcut(Key::H, Modifiers::NONE, &ctx);
+    assert_eq!(app.tools[0], Tool::PolygonSelect);
+    app.shortcut(Key::J, Modifiers::NONE, &ctx);
+    assert_eq!(app.tools[0], Tool::PaintSelect);
+    // G still toggles the pixel grid instead of selecting a tool.
+    let grid = app.view.grid;
+    app.shortcut(Key::G, Modifiers::NONE, &ctx);
+    assert_eq!(app.tools[0], Tool::PaintSelect);
+    assert_eq!(app.view.grid, !grid);
+}

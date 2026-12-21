@@ -98,7 +98,7 @@ fn sparse_wand_selection_pastes_with_its_holes_intact() {
     editor.apply(&[dot(Point::new(1, 1), BLUE)]).unwrap();
     editor
         .set_selection(Some(
-            Selection::wand(editor.cel(), Point::new(0, 0)).unwrap(),
+            Selection::wand(editor.cel(), Point::new(0, 0), 0).unwrap(),
         ))
         .unwrap();
     let patch = editor.copy_selection().unwrap();

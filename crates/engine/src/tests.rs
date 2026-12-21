@@ -226,6 +226,7 @@ fn fill_compares_all_channels_and_cannot_cross_diagonals_or_row_edges() {
         .preview(&[Command::Fill {
             at: Point::new(-2, 4),
             color: INK,
+            tolerance: 0,
         }])
         .unwrap();
     assert_eq!(
@@ -244,6 +245,7 @@ fn batches_preview_and_commit_in_order_then_undo_and_redo_exactly() {
         Command::Fill {
             at: end,
             color: INK,
+            tolerance: 0,
         },
         Command::Line {
             from: start,
@@ -299,13 +301,22 @@ fn invalid_and_no_op_batches_preserve_pixels_revision_and_redo() {
         Command::Fill {
             at: outside,
             color: INK,
+            tolerance: 0,
         },
     ] {
         assert!(editor.preview(&[draw, bad]).is_err());
         assert!(editor.apply(&[draw, bad]).is_err());
     }
     assert!(!editor.apply(&[]).unwrap());
-    assert!(!editor.apply(&[Command::Fill { at, color: CLEAR }]).unwrap());
+    assert!(
+        !editor
+            .apply(&[Command::Fill {
+                at,
+                color: CLEAR,
+                tolerance: 0
+            }])
+            .unwrap()
+    );
     assert!(!editor.apply(&[draw, dot(at, CLEAR)]).unwrap());
     assert_eq!(editor.cel(), &before);
     assert_eq!(editor.revision(), 2);
@@ -321,6 +332,7 @@ fn five_small_fills_share_one_history_entry() {
     let edits = [INK, CLEAR, INK, CLEAR, INK].map(|color| Command::Fill {
         at: Point::new(0, 0),
         color,
+        tolerance: 0,
     });
     assert!(editor.apply(&edits).unwrap());
     assert_eq!(editor.cel().pixels(), &[INK; 12]);
@@ -336,7 +348,13 @@ fn excessive_command_counts_and_raster_work_are_rejected() {
     assert!(editor.apply(&vec![dot(at, INK); 100_000]).is_err());
     assert!(
         editor
-            .apply(&[Command::Fill { at, color: INK }; 1000])
+            .apply(
+                &[Command::Fill {
+                    at,
+                    color: INK,
+                    tolerance: 0
+                }; 1000]
+            )
             .is_err()
     );
     let ellipse = Command::Ellipse {

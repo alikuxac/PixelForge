@@ -176,6 +176,7 @@ fn inspection_and_png_use_unsaved_artwork_and_preserve_navigation() {
     app.apply(Edit::Draw(vec![pixelforge_engine::Command::Fill {
         at: Point::default(),
         color: [1, 2, 3, 255],
+        tolerance: 0,
     }]));
     app.colors.custom.push([7, 6, 5, 4]);
     let mut doc = SharedDocument::new(&app);
@@ -275,7 +276,7 @@ fn selection_reads_only_the_mask_and_pages_off_canvas_pixels() {
         to: Point::new(1, 0),
         color: [255, 0, 0, 255],
     }]));
-    let wand = app.editor.wand(Point::new(0, 1)).unwrap();
+    let wand = app.editor.wand(Point::new(0, 1), 0).unwrap();
     app.select(Some(wand));
     let page = query(&mut doc, &app, None);
     assert_eq!(page["pixels"].as_array().unwrap().len(), 4);

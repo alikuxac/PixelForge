@@ -1,5 +1,7 @@
 use crate::{
     PixelForgeApp, TOOLS,
+    colors::PaletteAction,
+    files::{Dialog, EffectChoice},
     help::shortcut,
     i18n::tr,
     icons::{Icon, action},
@@ -129,6 +131,37 @@ impl PixelForgeApp {
                         self.select(None);
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.button(tr("menu.outline")).clicked() {
+                        ui.close();
+                        self.dialog = Some(Dialog::Outline([0.0, 0.0, 0.0, 1.0]));
+                    }
+                    if ui.button(tr("menu.replace_color")).clicked() {
+                        ui.close();
+                        self.dialog = Some(Dialog::ReplaceColor {
+                            from: [0.0, 0.0, 0.0, 1.0],
+                            to: [1.0, 1.0, 1.0, 1.0],
+                        });
+                    }
+                    ui.separator();
+                    if ui.button(tr("menu.effects")).clicked() {
+                        ui.close();
+                        self.dialog = Some(Dialog::Effects(EffectChoice::default()));
+                    }
+                    ui.separator();
+                    if ui.button(tr("menu.resize_canvas")).clicked() {
+                        ui.close();
+                        let [width, height] = self.size;
+                        self.dialog = Some(Dialog::ResizeCanvas {
+                            width,
+                            height,
+                            anchor: 1,
+                        });
+                    }
+                    if ui.button(tr("menu.scale_canvas")).clicked() {
+                        ui.close();
+                        self.dialog = Some(Dialog::ScaleCanvas { factor: 2 });
+                    }
                 });
                 ui.menu_button(tr("menu.view"), |ui| {
                     if ui
@@ -142,6 +175,32 @@ impl PixelForgeApp {
                     ui.checkbox(&mut self.view.tile, tr("view.tile"));
                     ui.checkbox(&mut self.mirror[0], tr("view.mirror_x"));
                     ui.checkbox(&mut self.mirror[1], tr("view.mirror_y"));
+                    ui.separator();
+                    if ui.button(tr("view.add_guide_x")).clicked() {
+                        let x = self.size[0] as i32 / 2;
+                        if !self.view.guides_x.contains(&x) {
+                            self.view.guides_x.push(x);
+                        }
+                        ui.close();
+                    }
+                    if ui.button(tr("view.add_guide_y")).clicked() {
+                        let y = self.size[1] as i32 / 2;
+                        if !self.view.guides_y.contains(&y) {
+                            self.view.guides_y.push(y);
+                        }
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.view.guides_x.is_empty() || !self.view.guides_y.is_empty(),
+                            Button::new(tr("view.clear_guides")),
+                        )
+                        .clicked()
+                    {
+                        self.view.guides_x.clear();
+                        self.view.guides_y.clear();
+                        ui.close();
+                    }
                     ui.separator();
                     ui.checkbox(&mut self.show_tools, tr("view.tools"));
                     ui.checkbox(&mut self.show_colors, tr("view.colors"));
@@ -443,7 +502,11 @@ impl PixelForgeApp {
                 }
                 if self.show_colors {
                     heading(ui, tr("panel.colors"));
-                    self.colors.ui(ui);
+                    match self.colors.ui(ui) {
+                        PaletteAction::None => {}
+                        PaletteAction::Import => self.import_palette(),
+                        PaletteAction::Export => self.export_palette(),
+                    }
                 }
                 if self.show_colors && self.show_layers {
                     ui.separator();
@@ -549,6 +612,15 @@ impl PixelForgeApp {
             ui.small("Left or right click to assign");
         }
         ui.checkbox(&mut self.filled, tr("label.filled_shapes"));
+        ui.checkbox(&mut self.dither, tr("label.dither"));
+        ui.horizontal(|ui| {
+            ui.label(tr("label.brush_size"));
+            ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=64));
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("label.tolerance"));
+            ui.add(egui::DragValue::new(&mut self.tolerance).range(0..=255));
+        });
     }
 
     fn selection_panel(&mut self, ui: &mut Ui) {
@@ -609,6 +681,42 @@ impl PixelForgeApp {
                 .clicked()
             {
                 self.select(None);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    self.editor.selection().is_some(),
+                    Button::new(tr("menu.invert_selection")),
+                )
+                .clicked()
+            {
+                self.invert_selection();
+            }
+        });
+        ui.horizontal(|ui| {
+            for (mode, label) in [
+                (pixelforge_engine::Combine::Replace, "■"),
+                (pixelforge_engine::Combine::Add, "+"),
+                (pixelforge_engine::Combine::Subtract, "−"),
+                (pixelforge_engine::Combine::Intersect, "∩"),
+            ] {
+                if ui
+                    .selectable_label(self.combine == mode, label)
+                    .on_hover_text(match mode {
+                        pixelforge_engine::Combine::Replace => {
+                            "New selections replace the current one"
+                        }
+                        pixelforge_engine::Combine::Add => "Add the new area to the selection",
+                        pixelforge_engine::Combine::Subtract => {
+                            "Remove the new area from the selection"
+                        }
+                        pixelforge_engine::Combine::Intersect => "Keep only the overlap",
+                    })
+                    .clicked()
+                {
+                    self.combine = mode;
+                }
             }
         });
         let cel = self.editor.cel();
@@ -801,6 +909,16 @@ impl PixelForgeApp {
                                 };
                                 if ui.button(blend_label).on_hover_text("Blend mode").clicked() {
                                     chosen = Some((index, Some(Edit::SetBlendMode(next))));
+                                }
+                                let clip_tip = if layer.clipped() {
+                                    "Clipped to layer below (click to release)"
+                                } else {
+                                    "Clip to layer below"
+                                };
+                                let clip = Button::new("clip").selected(layer.clipped()).small();
+                                if ui.add(clip).on_hover_text(clip_tip).clicked() {
+                                    chosen =
+                                        Some((index, Some(Edit::SetClipped(!layer.clipped()))));
                                 }
                                 if action(ui, lock, "", tip, true, layer.locked()).clicked() {
                                     chosen = Some((index, Some(Edit::SetLocked(!layer.locked()))));

@@ -247,17 +247,19 @@ fn cropped_signed_cels_remain_drawable_and_keep_transparent_rgb() {
         .preview(&[Command::Fill {
             at: ORIGIN,
             color: BLUE,
+            tolerance: 0,
         }])
         .unwrap();
     assert_eq!(recolored.offset(), Point::new(-1, 0));
     assert_eq!(recolored.pixels(), &[hidden, BLUE]);
-    let mask = editor.wand(edge).unwrap();
+    let mask = editor.wand(edge, 0).unwrap();
     assert_eq!(mask.bounds(), (Point::new(1, 0), edge));
     assert!(!editor.apply(&[dot(edge, [0; 4])]).unwrap());
     assert_eq!(editor.project(), project);
     let commands = [Command::Fill {
         at: edge,
         color: BLUE,
+        tolerance: 0,
     }];
     let preview = editor.preview(&commands).unwrap();
     assert_eq!(preview.pixels(), &[hidden, RED, BLUE, BLUE, BLUE]);
@@ -286,6 +288,7 @@ fn thumbnail_matches_composite_at_output_pixel_centers() {
         .apply(&[Command::Fill {
             at: ORIGIN,
             color: BLUE,
+            tolerance: 0,
         }])
         .unwrap();
     editor.edit(&Edit::AddLayer).unwrap();

@@ -1,6 +1,6 @@
 # PixelForge 0.0.1
 
-Pixel-art editor for Windows and macOS. Draw, animate, save layered `.pxf` projects and export PNG, sprite sheets and animated GIFs — offline, no install of Rust or sign-in required. Connect an external AI assistant through MCP sharing when you choose to share a document.
+Pixel-art editor for Windows and macOS. Draw, animate, save layered `.pxf` projects and export PNG, sprite sheets, animated GIFs and animated PNGs (APNG) — offline, no install of Rust or sign-in required. Connect an external AI assistant through MCP sharing when you choose to share a document.
 
 **Heads up: every `0.x.x` release is beta.** Features can break between versions with no warning. Nothing is stable until `1.0.0`.
 
@@ -43,8 +43,12 @@ Tool icons and selection controls are on the left, colors and layers on the righ
 |---|---|
 | Start screen | Opens at launch: new project, open project, or a recent project (File > Start screen reopens it) |
 | Language | **Language** menu: English, Tiếng Việt, 简体中文, 日本語, 한국어, Español, Français, Deutsch, Português, Русский. Starts in English each launch; the choice lasts for the session |
-| Draw / erase / fill | `P` Pencil, `E` Eraser, `B` Bucket |
-| Draw a shape | Drag with `L` Line, `R` Rectangle, `O` Ellipse |
+| Draw / erase / fill | `P` Pencil, `E` Eraser, `B` Bucket. Brush size (1-64 px) and fill/wand tolerance (0-255) are in the Tools panel |
+| Draw a shape | Drag with `L` Line, `R` Rectangle, `O` Ellipse, `N` Gradient (left color to right color, Dither toggle in Tools) |
+| Text | `U` Text, then type in the dialog and pick a scale 1-16 |
+| Curve | `D` Curve: click the start and end of the chord, then click once more to bend it toward the pointer. Esc cancels |
+| Polygon select | `H` Polygon select: click each vertex, then click the first vertex again or press Enter to close. Esc cancels |
+| Paint select | `J` Paint select: drag to paint a selection mask with the current brush size |
 | Crop canvas | Drag with `C` Crop, then `Enter` to apply or `Esc` to cancel |
 | Mirror strokes | `Mirror X`, `Mirror Y` (both for four-way symmetry) |
 | Tile mode | `T` repeats the canvas and wraps strokes across edges for seamless tiles |
@@ -53,11 +57,20 @@ Tool icons and selection controls are on the left, colors and layers on the righ
 | Zoom / pan | Wheel or `+` / `−`; middle-drag or `Space` + left-drag; `Home` fits canvas |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
 | Select all / deselect | `Ctrl+A` / `Ctrl+D` |
-| Selection shapes | Drag with `M` Select, `Q` Ellipse select, `S` Lasso, or click with `W` Wand |
+| Selection shapes | Drag with `M` Select, `Q` Ellipse select, `S` Lasso, or click with `W` Wand, `K` Color select |
+| Selection combine | Panel buttons: replace, add (+), subtract (−), intersect (∩); Invert selection flips the mask over the canvas |
+| Outline / replace color | Edit > Outline selection, Edit > Replace color |
+| Image effects | Edit > Effects…: invert, desaturate, posterize, threshold, blur, sharpen, noise |
+| Canvas size | Edit > Resize canvas… (anchor top-left, center or bottom-right) and Edit > Scale canvas… (integer factor 2-16) |
+| Guides | View > Add vertical / horizontal guide; Clear guides removes them. Guides are display-only and never saved |
+| Palette files | Palette menu ⋯: Import / Export palette (.gpl, .hex, .pal) |
 | Cut / copy / paste | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` |
 | Add layer / frame | `Ctrl+Shift+N` / `F` |
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Export PNG | `Ctrl+E` |
+| Export animated PNG | File > Export animated PNG… (lossless, full alpha, per-frame delay) |
+| Layer blend modes | Layers panel button cycles Normal, Multiply, Screen, Overlay, Darken, Lighten, Color Dodge, Color Burn, Difference, Exclusion |
+| Clipping mask | Layers panel `clip` button clips the layer to the alpha of the layer below |
 | Hide / restore panels | `F4` |
 
 On macOS, use `Cmd` where this guide shows `Ctrl`.
@@ -84,7 +97,7 @@ PixelForge snapshots unsaved edits every 15 seconds to a local recovery folder. 
 
 ## File formats
 
-PixelForge opens and imports Pixelorama `.pxo` projects (PXO versions 7 and 8), preserving editable RGBA layers, animation timing and off-canvas pixels. It saves projects natively as `.pxf` and exports PNG, sprite sheets and animated GIF.
+PixelForge opens and imports Pixelorama `.pxo` projects (PXO versions 7 and 8), preserving editable RGBA layers, animation timing and off-canvas pixels. It saves projects natively as `.pxf` and exports PNG, sprite sheets, animated GIF and animated PNG (APNG).
 
 ## Build from source
 
@@ -160,9 +173,9 @@ PixelForge is at `0.0.1`. Everything here is subject to change before `1.0.0`.
 | Area | Planned |
 |---|---|
 | Core editor | Start screen with recent projects, 10 UI languages, drawing, eraser, bucket, eyedropper, lines/shapes, zoom/pan/grid/mirror, selections (rectangle, ellipse, lasso, wand), crop, cut/copy/paste, tile mode, reference image, layers, animation frames/timing/tags, HSV/RGBA colors, brightness/contrast, color balance, undo/redo, recovery |
-| Import / export | PXO import, PNG import, PNG/sprite sheet/GIF export, native `.pxf` save |
+| Import / export | PXO import, PNG import, PNG/sprite sheet/GIF/APNG export, native `.pxf` save |
 | Custom export | Output size/scale, canvas crop, background color, frame range and naming for PNG, sprite sheet and GIF (like Pixelorama) |
-| Animation | Multiple frames, per-frame duration (ms), onion skin preview, tags/loops, playback controls, sprite sheet and GIF export |
+| Animation | Multiple frames, per-frame duration (ms), onion skin preview, tags/loops, playback controls, sprite sheet, GIF and APNG export |
 | MCP sharing | Streamable HTTP (localhost, default `4417`) + stdio bridge, seven tools (including `export_custom`), opt-in per document, proposals wait for review |
 | Auto-accept proposals | Apply AI/agent edits without manual Accept/Reject (toggle in MCP panel) |
 | Deferred / not yet | Built-in AI assistant, provider credentials, model discovery, agent profile import |

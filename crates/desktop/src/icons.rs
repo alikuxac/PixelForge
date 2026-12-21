@@ -201,6 +201,49 @@ impl Icon {
                 }
                 block(8, 8, 4, 4);
             }
+            Tool(T::Gradient) => {
+                // A ramp: three stacked bands and the diagonal handle.
+                for (i, y) in [4, 8, 12, 16].into_iter().enumerate() {
+                    let shade = i as i32;
+                    line(&[(3, y), (3 + 14 - shade * 3, y)]);
+                }
+                line(&[(3, 17), (17, 3)]);
+                block(14, 2, 4, 4);
+            }
+            Tool(T::Text) => {
+                line(&[(4, 4), (16, 4)]);
+                line(&[(10, 4), (10, 16)]);
+                line(&[(7, 16), (13, 16)]);
+                block(9, 3, 3, 3);
+            }
+            Tool(T::Curve) => {
+                line(&[(2, 16), (5, 9), (9, 6), (13, 7), (16, 11), (18, 17)]);
+                block(1, 15, 4, 4);
+                block(16, 15, 4, 4);
+                block(9, 4, 4, 4);
+            }
+            Tool(T::PolygonSelect) => {
+                line(&[(3, 16), (5, 5), (12, 3), (17, 9), (13, 17), (3, 16)]);
+                for (x, y) in [(3, 16), (5, 5), (12, 3), (17, 9), (13, 17)] {
+                    block(x - 1, y - 1, 4, 4);
+                }
+            }
+            Tool(T::PaintSelect) => {
+                line(&[(3, 15), (11, 7), (14, 10), (6, 18), (3, 15)]);
+                line(&[(9, 5), (15, 11)]);
+                line(&[(13, 3), (17, 7)]);
+                block(14, 14, 5, 5);
+            }
+            Tool(T::ColorSelect) => {
+                // A marquee corner with a colour swatch inside it.
+                for n in [3, 9, 15] {
+                    line(&[(n, 3), (n + 3, 3)]);
+                    line(&[(3, n), (3, n + 3)]);
+                    line(&[(n, 17), (n + 3, 17)]);
+                    line(&[(17, n), (17, n + 3)]);
+                }
+                fill(&[(7, 7), (13, 7), (13, 13), (7, 13)]);
+            }
             Save => {
                 line(&[(3, 3), (14, 3), (17, 6), (17, 17), (3, 17), (3, 3)]);
                 block(6, 3, 6, 5);

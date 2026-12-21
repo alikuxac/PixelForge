@@ -21,6 +21,7 @@ fn scene() -> Result<Editor> {
     editor.apply(&[Command::Fill {
         at: Point::default(),
         color: SKY,
+        tolerance: 0,
     }])?;
     editor.edit(&Edit::AddLayer)?;
     editor.apply(&[Command::Rectangle {

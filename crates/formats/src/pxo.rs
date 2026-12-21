@@ -232,6 +232,7 @@ impl PxoLayer {
             locked: self.locked,
             opacity: opacity(self.opacity)?,
             blend_mode: BlendMode::default(),
+            clipped: false,
         })
     }
 }

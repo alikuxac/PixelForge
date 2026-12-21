@@ -35,6 +35,20 @@ enum Operation {
         y2: i32,
         color: String,
     },
+    Brush {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        color: String,
+        size: u32,
+    },
+    FillTolerance {
+        x: i32,
+        y: i32,
+        color: String,
+        tolerance: u8,
+    },
     Rectangle {
         x: i32,
         y: i32,
@@ -50,6 +64,50 @@ enum Operation {
         y2: i32,
         color: String,
         filled: bool,
+    },
+    Gradient {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        start: String,
+        end: String,
+        dither: bool,
+    },
+    Curve {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        cx: i32,
+        cy: i32,
+        color: String,
+    },
+    Text {
+        text: String,
+        x: i32,
+        y: i32,
+        color: String,
+        scale: u32,
+    },
+    ColorSelect {
+        x: i32,
+        y: i32,
+        tolerance: u8,
+    },
+    InvertSelection {},
+    Effect {
+        kind: String,
+        amount: u32,
+        seed: u64,
+    },
+    ResizeCanvas {
+        width: u32,
+        height: u32,
+        anchor: u8,
+    },
+    ScaleCanvas {
+        factor: u32,
     },
     Outline {
         color: String,
@@ -131,6 +189,14 @@ enum Operation {
         y2: i32,
         color: String,
     },
+    TiledBrush {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        color: String,
+        size: u32,
+    },
     TiledRectangle {
         x: i32,
         y: i32,
@@ -161,7 +227,8 @@ pub fn edit_schema() -> Value {
         for &field in fields {
             properties[field] = match field {
                 "color" | "from" | "to" | "name" => json!({"type":"string"}),
-                "filled" => json!({"type":"boolean"}),
+                "start" | "end" | "text" => json!({"type":"string"}),
+                "filled" | "dither" => json!({"type":"boolean"}),
                 "points" => json!({"type":"array","items":{"type":"integer"}}),
                 _ => json!({"type":"integer"}),
             };
@@ -171,11 +238,24 @@ pub fn edit_schema() -> Value {
     let items = [
         variant(&["pixel", "fill"], &["x", "y", "color"]),
         variant(&["line"], &["x", "y", "x2", "y2", "color"]),
+        variant(&["brush"], &["x", "y", "x2", "y2", "color", "size"]),
+        variant(&["fill_tolerance"], &["x", "y", "color", "tolerance"]),
         variant(
             &["rectangle", "ellipse"],
             &["x", "y", "x2", "y2", "color", "filled"],
         ),
         variant(&["outline"], &["color"]),
+        variant(
+            &["gradient"],
+            &["x", "y", "x2", "y2", "start", "end", "dither"],
+        ),
+        variant(&["curve"], &["x", "y", "x2", "y2", "cx", "cy", "color"]),
+        variant(&["text"], &["text", "x", "y", "color", "scale"]),
+        variant(&["color_select"], &["x", "y", "tolerance"]),
+        variant(&["invert_selection"], &[]),
+        variant(&["effect"], &["kind", "amount", "seed"]),
+        variant(&["resize_canvas"], &["width", "height", "anchor"]),
+        variant(&["scale_canvas"], &["factor"]),
         variant(&["replace_color"], &["from", "to"]),
         variant(&["move"], &["dx", "dy"]),
         variant(&["add_layer"], &["name"]),
@@ -198,6 +278,7 @@ pub fn edit_schema() -> Value {
         variant(&["hue_saturation"], &["hue", "saturation"]),
         variant(&["tiled_pixel", "tiled_fill"], &["x", "y", "color"]),
         variant(&["tiled_line"], &["x", "y", "x2", "y2", "color"]),
+        variant(&["tiled_brush"], &["x", "y", "x2", "y2", "color", "size"]),
         variant(
             &["tiled_rectangle", "tiled_ellipse"],
             &["x", "y", "x2", "y2", "color", "filled"],
@@ -291,6 +372,40 @@ pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Resu
                 draws.push(Command::Fill {
                     at: point(x, y)?,
                     color: color(&c)?,
+                    tolerance: 0,
+                });
+                continue;
+            }
+            FillTolerance {
+                x,
+                y,
+                color: c,
+                tolerance,
+            } => {
+                draws.push(Command::Fill {
+                    at: point(x, y)?,
+                    color: color(&c)?,
+                    tolerance,
+                });
+                continue;
+            }
+            Brush {
+                x,
+                y,
+                x2,
+                y2,
+                color: c,
+                size,
+            } => {
+                ensure!(
+                    (1..=64).contains(&size),
+                    "Brush size must be between 1 and 64."
+                );
+                draws.push(Command::Brush {
+                    from: point(x, y)?,
+                    to: point(x2, y2)?,
+                    color: color(&c)?,
+                    size,
                 });
                 continue;
             }
@@ -341,6 +456,104 @@ pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Resu
                 continue;
             }
             Outline { color: c } => Edit::Outline(color(&c)?),
+            Gradient {
+                x,
+                y,
+                x2,
+                y2,
+                start,
+                end,
+                dither,
+            } => {
+                draws.push(Command::Gradient {
+                    from: point(x, y)?,
+                    to: point(x2, y2)?,
+                    start: color(&start)?,
+                    end: color(&end)?,
+                    dither,
+                });
+                continue;
+            }
+            Curve {
+                x,
+                y,
+                x2,
+                y2,
+                cx,
+                cy,
+                color: c,
+            } => {
+                draws.push(Command::Curve {
+                    from: point(x, y)?,
+                    to: point(x2, y2)?,
+                    control: point(cx, cy)?,
+                    color: color(&c)?,
+                });
+                continue;
+            }
+            Text {
+                text,
+                x,
+                y,
+                color: c,
+                scale,
+            } => {
+                ensure!(
+                    !text.is_empty() && text.chars().count() <= 512,
+                    "Text must be 1 to 512 characters."
+                );
+                ensure!(
+                    (1..=16).contains(&scale),
+                    "Text scale must be between 1 and 16."
+                );
+                Edit::Text {
+                    text,
+                    at: point(x, y)?,
+                    color: color(&c)?,
+                    scale,
+                }
+            }
+            ColorSelect { x, y, tolerance } => Edit::ColorSelect {
+                at: point(x, y)?,
+                tolerance,
+            },
+            InvertSelection {} => Edit::InvertSelection,
+            Effect { kind, amount, seed } => {
+                let effect = match kind.as_str() {
+                    "invert" => pixelforge_engine::Effect::Invert,
+                    "desaturate" => pixelforge_engine::Effect::Desaturate,
+                    "posterize" => pixelforge_engine::Effect::Posterize {
+                        levels: u8::try_from(amount)
+                            .map_err(|_| anyhow::anyhow!("Posterize levels out of range."))?,
+                    },
+                    "threshold" => pixelforge_engine::Effect::Threshold {
+                        level: u8::try_from(amount)
+                            .map_err(|_| anyhow::anyhow!("Threshold level out of range."))?,
+                    },
+                    "blur" => pixelforge_engine::Effect::Blur { radius: amount },
+                    "sharpen" => pixelforge_engine::Effect::Sharpen,
+                    "noise" => pixelforge_engine::Effect::Noise {
+                        amount: u8::try_from(amount)
+                            .map_err(|_| anyhow::anyhow!("Noise amount out of range."))?,
+                        seed,
+                    },
+                    other => anyhow::bail!("Unknown effect: {other}"),
+                };
+                effect
+                    .validate()
+                    .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+                Edit::Effect(effect)
+            }
+            ResizeCanvas {
+                width,
+                height,
+                anchor,
+            } => Edit::ResizeCanvas {
+                width,
+                height,
+                anchor,
+            },
+            ScaleCanvas { factor } => Edit::ScaleCanvas { factor },
             ReplaceColor { from, to } => Edit::ReplaceColor {
                 from: color(&from)?,
                 to: color(&to)?,
@@ -488,6 +701,7 @@ pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Resu
                 edits.push(Edit::DrawTiled(vec![Command::Fill {
                     at,
                     color: color(&c)?,
+                    tolerance: 0,
                 }]));
                 continue;
             }
@@ -506,6 +720,30 @@ pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Resu
                     from,
                     to,
                     color: color(&c)?,
+                }]));
+                continue;
+            }
+            TiledBrush {
+                x,
+                y,
+                x2,
+                y2,
+                color: c,
+                size,
+            } => {
+                ensure!(
+                    (1..=64).contains(&size),
+                    "Brush size must be between 1 and 64."
+                );
+                let (from, to) = (tiled_point(x, y)?, tiled_point(x2, y2)?);
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::DrawTiled(vec![Command::Brush {
+                    from,
+                    to,
+                    color: color(&c)?,
+                    size,
                 }]));
                 continue;
             }

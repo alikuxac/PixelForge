@@ -14,6 +14,9 @@ pub struct LayerInfo {
     pub visible: bool,
     pub locked: bool,
     pub opacity: u8,
+    /// When true, this layer is clipped to the alpha of the nearest unclipped
+    /// layer below it: only pixels where that base layer is opaque show through.
+    pub clipped: bool,
 }
 
 /// The full (possibly off-canvas) RGBA buffer and its independent opacity.

@@ -2,6 +2,7 @@ use crate::i18n::tr;
 use crate::panels::ACCENT;
 use crate::{Document, PixelForgeApp, recovery::Draft, timeline::TagForm};
 use eframe::egui::{self, Ui, ViewportCommand};
+use pixelforge_engine::Point;
 use pixelforge_formats::{self as formats, ExportConfig, Result};
 use std::{
     fs::File,
@@ -60,6 +61,7 @@ pub enum Output {
     Png,
     Sheet(usize),
     Gif,
+    Apng,
     Custom {
         kind: CustomKind,
         config: ExportConfig,
@@ -81,6 +83,7 @@ impl Output {
             Self::Png => ("Frame PNG", "png"),
             Self::Sheet(_) => ("Sprite sheet", "png"),
             Self::Gif => ("Animated GIF", "gif"),
+            Self::Apng => ("Animated PNG", "png"),
             Self::Custom { kind, .. } => match kind {
                 CustomKind::Png => ("Frame PNG", "png"),
                 CustomKind::Gif => ("Animated GIF", "gif"),
@@ -117,6 +120,32 @@ pub enum Dialog {
         config: ExportConfig,
     },
     AdjustColor(ColorAdjust),
+    /// Pick the color for a one-pixel outline around the selection.
+    Outline([f32; 4]),
+    /// Pick the color to replace and the color to replace it with.
+    ReplaceColor {
+        from: [f32; 4],
+        to: [f32; 4],
+    },
+    /// Type the text to stamp with the built-in pixel font.
+    Text {
+        text: String,
+        scale: u32,
+        at: Point,
+        color: [u8; 4],
+    },
+    /// Pick a whole-cel image effect and its parameter.
+    Effects(EffectChoice),
+    /// Resize the canvas without scaling pixels.
+    ResizeCanvas {
+        width: u32,
+        height: u32,
+        anchor: u8,
+    },
+    /// Scale the whole document by an integer factor.
+    ScaleCanvas {
+        factor: u32,
+    },
 }
 
 /// The four colour adjustments offered by the Adjust Color dialog. Defaults
@@ -146,6 +175,60 @@ impl Default for ColorAdjust {
     }
 }
 
+/// Which image effect the Effects dialog will apply, plus its parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EffectKind {
+    Invert,
+    Desaturate,
+    Posterize,
+    Threshold,
+    Blur,
+    Sharpen,
+    Noise,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectChoice {
+    pub kind: EffectKind,
+    /// Posterize levels, threshold level, blur radius or noise amount.
+    pub amount: u32,
+    pub seed: u64,
+}
+
+impl Default for EffectChoice {
+    fn default() -> Self {
+        Self {
+            kind: EffectKind::Invert,
+            amount: 4,
+            seed: 1,
+        }
+    }
+}
+
+impl EffectChoice {
+    pub fn effect(self) -> pixelforge_engine::Effect {
+        use pixelforge_engine::Effect;
+        match self.kind {
+            EffectKind::Invert => Effect::Invert,
+            EffectKind::Desaturate => Effect::Desaturate,
+            EffectKind::Posterize => Effect::Posterize {
+                levels: self.amount.clamp(2, 8) as u8,
+            },
+            EffectKind::Threshold => Effect::Threshold {
+                level: self.amount.clamp(0, 255) as u8,
+            },
+            EffectKind::Blur => Effect::Blur {
+                radius: self.amount.clamp(1, 32),
+            },
+            EffectKind::Sharpen => Effect::Sharpen,
+            EffectKind::Noise => Effect::Noise {
+                amount: self.amount.clamp(1, 128) as u8,
+                seed: self.seed,
+            },
+        }
+    }
+}
+
 fn extension(path: &Path) -> String {
     path.extension()
         .unwrap_or_default()
@@ -154,6 +237,60 @@ fn extension(path: &Path) -> String {
 }
 
 impl PixelForgeApp {
+    /// Load a palette file into the project swatches, replacing them.
+    pub(super) fn import_palette(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Import palette")
+            .add_filter("Palette", &["gpl", "hex", "pal"])
+            .pick_file()
+        else {
+            return;
+        };
+        let extension = extension(&path);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.status = format!("Could not read palette: {error}");
+                return;
+            }
+        };
+        match formats::import_palette(&text, &extension) {
+            Ok(colors) => {
+                let count = colors.len();
+                self.colors.custom = colors;
+                self.status = format!("Imported {count} palette colors");
+            }
+            Err(error) => self.status = format!("Palette import failed: {error}"),
+        }
+    }
+
+    /// Save the project swatches to a palette file.
+    pub(super) fn export_palette(&mut self) {
+        if self.colors.custom.is_empty() {
+            self.status = "No project swatches to export".into();
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Export palette")
+            .add_filter("GIMP palette", &["gpl"])
+            .add_filter("Lospec hex", &["hex"])
+            .add_filter("JASC palette", &["pal"])
+            .set_file_name("palette.gpl")
+            .save_file()
+        else {
+            return;
+        };
+        let extension = extension(&path);
+        let colors = self.colors.custom.clone();
+        match formats::export_palette(&colors, &extension) {
+            Ok(text) => match std::fs::write(&path, text) {
+                Ok(()) => self.status = format!("Exported {} palette colors", colors.len()),
+                Err(error) => self.status = format!("Palette export failed: {error}"),
+            },
+            Err(error) => self.status = format!("Palette export failed: {error}"),
+        }
+    }
+
     /// Apply every adjusted section of the dialog as one undoable edit, so a
     /// combined hue, brightness and balance change undoes in a single step.
     pub(super) fn apply_color_adjust(&mut self, adjust: ColorAdjust) {
@@ -231,6 +368,10 @@ impl PixelForgeApp {
             if ui.button(tr("menu.export_gif")).clicked() {
                 ui.close();
                 self.export(Output::Gif);
+            }
+            if ui.button(tr("menu.export_apng")).clicked() {
+                ui.close();
+                self.export(Output::Apng);
             }
             if ui.button(tr("menu.custom_export")).clicked() {
                 ui.close();
@@ -533,6 +674,7 @@ impl PixelForgeApp {
             Output::Png => formats::export_png(&self.editor, file),
             Output::Sheet(columns) => formats::export_sheet(&self.editor, columns, file),
             Output::Gif => formats::export_gif(&self.editor, file),
+            Output::Apng => formats::export_apng(&self.editor, file),
             Output::Custom { kind, ref config } => match kind {
                 CustomKind::Png => {
                     let frame = self.editor.active_frame();
@@ -824,6 +966,115 @@ impl PixelForgeApp {
                         ui.separator();
                         proceed = ui.button(tr("dialog.adjust_color.apply")).clicked();
                     }
+                    Dialog::Outline(color) => {
+                        ui.heading(tr("dialog.outline.heading"));
+                        ui.label(tr("dialog.outline.color"));
+                        ui.color_edit_button_rgba_unmultiplied(color);
+                        ui.separator();
+                        proceed = ui.button(tr("dialog.outline.apply")).clicked();
+                    }
+                    Dialog::ReplaceColor { from, to } => {
+                        ui.heading(tr("dialog.replace_color.heading"));
+                        ui.label(tr("dialog.replace_color.from"));
+                        ui.color_edit_button_rgba_unmultiplied(from);
+                        ui.label(tr("dialog.replace_color.to"));
+                        ui.color_edit_button_rgba_unmultiplied(to);
+                        ui.separator();
+                        proceed = ui.button(tr("dialog.replace_color.apply")).clicked();
+                    }
+                    Dialog::Text { text, scale, .. } => {
+                        ui.heading(tr("dialog.text.heading"));
+                        ui.label(tr("dialog.text.content"));
+                        ui.text_edit_multiline(text);
+                        ui.horizontal(|ui| {
+                            ui.label(tr("dialog.text.scale"));
+                            ui.add(egui::DragValue::new(scale).range(1..=16));
+                        });
+                        ui.separator();
+                        proceed = ui.button(tr("dialog.text.apply")).clicked();
+                    }
+                    Dialog::Effects(choice) => {
+                        ui.heading(tr("dialog.effects.heading"));
+                        for (kind, label) in [
+                            (EffectKind::Invert, tr("effect.invert")),
+                            (EffectKind::Desaturate, tr("effect.desaturate")),
+                            (EffectKind::Posterize, tr("effect.posterize")),
+                            (EffectKind::Threshold, tr("effect.threshold")),
+                            (EffectKind::Blur, tr("effect.blur")),
+                            (EffectKind::Sharpen, tr("effect.sharpen")),
+                            (EffectKind::Noise, tr("effect.noise")),
+                        ] {
+                            ui.radio_value(&mut choice.kind, kind, label);
+                        }
+                        ui.separator();
+                        match choice.kind {
+                            EffectKind::Posterize => {
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("dialog.effects.levels"));
+                                    ui.add(egui::DragValue::new(&mut choice.amount).range(2..=8));
+                                });
+                            }
+                            EffectKind::Threshold => {
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("dialog.effects.level"));
+                                    ui.add(egui::DragValue::new(&mut choice.amount).range(0..=255));
+                                });
+                            }
+                            EffectKind::Blur => {
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("dialog.effects.radius"));
+                                    ui.add(egui::DragValue::new(&mut choice.amount).range(1..=32));
+                                });
+                            }
+                            EffectKind::Noise => {
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("dialog.effects.amount"));
+                                    ui.add(egui::DragValue::new(&mut choice.amount).range(1..=128));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("dialog.effects.seed"));
+                                    ui.add(egui::DragValue::new(&mut choice.seed));
+                                });
+                            }
+                            _ => (),
+                        }
+                        ui.separator();
+                        proceed = ui.button(tr("dialog.effects.apply")).clicked();
+                    }
+                    Dialog::ResizeCanvas {
+                        width,
+                        height,
+                        anchor,
+                    } => {
+                        ui.heading(tr("dialog.resize_canvas.heading"));
+                        ui.horizontal(|ui| {
+                            ui.label(tr("label.width"));
+                            ui.add(egui::DragValue::new(width).range(1..=4096));
+                            ui.label(tr("label.height"));
+                            ui.add(egui::DragValue::new(height).range(1..=4096));
+                        });
+                        ui.label(tr("dialog.resize_canvas.anchor"));
+                        ui.horizontal(|ui| {
+                            for (value, label) in [
+                                (0u8, tr("dialog.resize_canvas.top_left")),
+                                (1, tr("dialog.resize_canvas.center")),
+                                (2, tr("dialog.resize_canvas.bottom_right")),
+                            ] {
+                                ui.radio_value(anchor, value, label);
+                            }
+                        });
+                        ui.separator();
+                        proceed = ui.button(tr("dialog.resize_canvas.apply")).clicked();
+                    }
+                    Dialog::ScaleCanvas { factor } => {
+                        ui.heading(tr("dialog.scale_canvas.heading"));
+                        ui.horizontal(|ui| {
+                            ui.label(tr("dialog.scale_canvas.factor"));
+                            ui.add(egui::DragValue::new(factor).range(2..=16));
+                        });
+                        ui.separator();
+                        proceed = ui.button(tr("dialog.scale_canvas.apply")).clicked();
+                    }
                     Dialog::Notice(title, message) => {
                         ui.heading(title.as_str());
                         egui::ScrollArea::vertical()
@@ -979,6 +1230,47 @@ impl PixelForgeApp {
                     }
                 }
                 Dialog::AdjustColor(adjust) => self.apply_color_adjust(adjust),
+                Dialog::Outline(color) => {
+                    let rgba = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                    self.apply(pixelforge_engine::Edit::Outline(rgba));
+                }
+                Dialog::ReplaceColor { from, to } => {
+                    let rgba = |c: [f32; 4]| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+                    self.apply(pixelforge_engine::Edit::ReplaceColor {
+                        from: rgba(from),
+                        to: rgba(to),
+                    });
+                }
+                Dialog::Text {
+                    text,
+                    scale,
+                    at,
+                    color,
+                } => {
+                    self.apply(pixelforge_engine::Edit::Text {
+                        text,
+                        at,
+                        color,
+                        scale,
+                    });
+                }
+                Dialog::Effects(choice) => {
+                    self.apply(pixelforge_engine::Edit::Effect(choice.effect()));
+                }
+                Dialog::ResizeCanvas {
+                    width,
+                    height,
+                    anchor,
+                } => {
+                    self.apply(pixelforge_engine::Edit::ResizeCanvas {
+                        width,
+                        height,
+                        anchor,
+                    });
+                }
+                Dialog::ScaleCanvas { factor } => {
+                    self.apply(pixelforge_engine::Edit::ScaleCanvas { factor });
+                }
                 _ => (),
             }
         } else if !response.should_close() {

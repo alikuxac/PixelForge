@@ -1,7 +1,7 @@
 use crate::Document;
 use eframe::egui::{Key, PointerButton};
 use pixelforge_engine::{
-    Command, Edit, MAX_COMMANDS_PER_BATCH, Point, Rgba, Selection, Transform, line_points,
+    Combine, Command, Edit, MAX_COMMANDS_PER_BATCH, Point, Rgba, Selection, Transform, line_points,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,15 +13,21 @@ pub enum Tool {
     Line,
     Rect,
     Ellipse,
+    Gradient,
+    Text,
     Select,
     EllipseSelect,
     Lasso,
     Wand,
+    ColorSelect,
     Move,
     Crop,
+    Curve,
+    PolygonSelect,
+    PaintSelect,
 }
 
-pub const TOOLS: [(Tool, &str, Key); 13] = [
+pub const TOOLS: [(Tool, &str, Key); 19] = [
     (Tool::Pencil, "Pencil", Key::P),
     (Tool::Eraser, "Eraser", Key::E),
     (Tool::Fill, "Bucket", Key::B),
@@ -29,16 +35,49 @@ pub const TOOLS: [(Tool, &str, Key); 13] = [
     (Tool::Line, "Line", Key::L),
     (Tool::Rect, "Rectangle", Key::R),
     (Tool::Ellipse, "Ellipse", Key::O),
+    (Tool::Gradient, "Gradient", Key::N),
+    (Tool::Text, "Text", Key::U),
     (Tool::Select, "Select", Key::M),
     (Tool::EllipseSelect, "Ellipse select", Key::Q),
     (Tool::Lasso, "Lasso", Key::S),
     (Tool::Wand, "Wand", Key::W),
+    (Tool::ColorSelect, "Color select", Key::K),
     (Tool::Move, "Move", Key::V),
     (Tool::Crop, "Crop", Key::C),
+    (Tool::Curve, "Curve", Key::D),
+    (Tool::PolygonSelect, "Polygon select", Key::H),
+    (Tool::PaintSelect, "Paint select", Key::J),
 ];
 
 /// Upper bound on lasso path points, so a long drag stays cheap to fill.
 const MAX_LASSO_POINTS: usize = 4096;
+
+/// A curve waiting for its control point. The chord is fixed; the pointer
+/// bends it and the next click commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurveDraft {
+    pub from: Point,
+    pub to: Point,
+    pub color: Rgba,
+}
+
+impl CurveDraft {
+    pub fn edit(&self, control: Point) -> Edit {
+        Edit::Draw(vec![Command::Curve {
+            from: self.from,
+            to: self.to,
+            control,
+            color: self.color,
+        }])
+    }
+}
+
+/// A polygon being built click by click. Closing it turns the points into a
+/// lasso mask.
+pub struct PolygonDraft {
+    pub points: Vec<Point>,
+    pub preview: Option<Point>,
+}
 
 /// An inclusive document-space rectangle the canvas will shrink to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,11 +120,19 @@ pub struct Gesture {
     anchor: Point,
     current: Point,
     color: Rgba,
+    /// The other mouse button's color, used as the gradient end stop.
+    color2: Rgba,
     last: Option<Point>,
     stroke: Vec<Command>,
     path: Vec<Point>,
+    /// Square brush side for pencil and eraser strokes.
+    brush_size: u32,
+    /// Color tolerance frozen for a bucket fill.
+    tolerance: u8,
     /// When set, drawing commands wrap across canvas edges.
     tile: bool,
+    /// Mask painted so far by the paint-select tool.
+    paint: Option<Selection>,
 }
 
 impl Gesture {
@@ -96,10 +143,22 @@ impl Gesture {
                 && self.last != Some(point)
                 && self.stroke.len() <= MAX_COMMANDS_PER_BATCH
             {
-                self.stroke.push(Command::Line {
-                    from: self.last.unwrap_or(point),
-                    to: point,
-                    color: self.color,
+                let (from, to) = (self.last.unwrap_or(point), point);
+                // A 1 px brush stays a plain line so single-pixel strokes keep
+                // the existing Bresenham path and history size.
+                self.stroke.push(if self.brush_size <= 1 {
+                    Command::Line {
+                        from,
+                        to,
+                        color: self.color,
+                    }
+                } else {
+                    Command::Brush {
+                        from,
+                        to,
+                        color: self.color,
+                        size: self.brush_size,
+                    }
                 });
             }
             if self.tool == Tool::Lasso
@@ -107,6 +166,15 @@ impl Gesture {
                 && self.path.len() < MAX_LASSO_POINTS
             {
                 self.path.push(point);
+            }
+            if self.tool == Tool::PaintSelect && self.last != Some(point) {
+                let (from, to) = (self.last.unwrap_or(point), point);
+                if let Ok(stamp) = Selection::brush(from, to, self.brush_size) {
+                    self.paint = Some(match self.paint.take() {
+                        Some(mask) => mask.combine(&stamp, Combine::Add).unwrap_or(stamp),
+                        None => stamp,
+                    });
+                }
             }
         }
         // Leaving the canvas ends just this freehand segment.
@@ -121,6 +189,7 @@ impl Gesture {
             Tool::EllipseSelect => Selection::ellipse(self.anchor, self.current).ok(),
             // A click or a two-point drag has no area to fill.
             Tool::Lasso => Selection::lasso(&self.path).ok(),
+            Tool::PaintSelect => self.paint.clone(),
             _ => None,
         }
     }
@@ -136,8 +205,13 @@ impl Gesture {
             | Tool::EllipseSelect
             | Tool::Lasso
             | Tool::Wand
+            | Tool::ColorSelect
+            | Tool::PolygonSelect
+            | Tool::PaintSelect
             | Tool::Pick
-            | Tool::Crop => {
+            | Tool::Text
+            | Tool::Crop
+            | Tool::Curve => {
                 return None;
             }
             Tool::Move => {
@@ -162,7 +236,18 @@ impl Gesture {
                 color,
                 filled,
             }],
-            Tool::Fill => vec![Command::Fill { at: from, color }],
+            Tool::Fill => vec![Command::Fill {
+                at: from,
+                color,
+                tolerance: self.tolerance,
+            }],
+            Tool::Gradient => vec![Command::Gradient {
+                from,
+                to,
+                start: color,
+                end: self.color2,
+                dither: document.dither,
+            }],
             Tool::Pencil | Tool::Eraser => self.stroke.clone(),
         };
         let commands = mirror(commands, document.size, self.mirror);
@@ -200,6 +285,19 @@ fn mirror(mut commands: Vec<Command>, size: [u32; 2], axes: [bool; 2]) -> Vec<Co
                         color,
                     });
                 }),
+                // Mirror the stamp as a whole so a wide brush keeps its shape on
+                // the far side instead of being reflected pixel by pixel.
+                Command::Brush {
+                    from,
+                    to,
+                    color,
+                    size,
+                } => commands.push(Command::Brush {
+                    from: reflect(from),
+                    to: reflect(to),
+                    color,
+                    size,
+                }),
                 Command::Rectangle {
                     from,
                     to,
@@ -222,8 +320,40 @@ fn mirror(mut commands: Vec<Command>, size: [u32; 2], axes: [bool; 2]) -> Vec<Co
                     color,
                     filled,
                 }),
-                Command::Fill { at, color } => commands.push(Command::Fill {
+                Command::Fill {
+                    at,
+                    color,
+                    tolerance,
+                } => commands.push(Command::Fill {
                     at: reflect(at),
+                    color,
+                    tolerance,
+                }),
+                // A gradient mirrors its two stops so the ramp direction flips
+                // with the axis instead of staying fixed.
+                Command::Gradient {
+                    from,
+                    to,
+                    start,
+                    end,
+                    dither,
+                } => commands.push(Command::Gradient {
+                    from: reflect(from),
+                    to: reflect(to),
+                    start,
+                    end,
+                    dither,
+                }),
+                // Mirror all three points so the bend flips with the axis.
+                Command::Curve {
+                    from,
+                    to,
+                    control,
+                    color,
+                } => commands.push(Command::Curve {
+                    from: reflect(from),
+                    to: reflect(to),
+                    control: reflect(control),
                     color,
                 }),
             }
@@ -261,15 +391,30 @@ impl Document {
                 return;
             }
             Tool::Wand => {
-                match self.editor.wand(point) {
+                match self.editor.wand(point, self.tolerance) {
                     Ok(mask) => self.select(Some(mask)),
                     Err(error) => self.status = error.to_string(),
                 }
                 return;
             }
+            Tool::ColorSelect => {
+                match self.editor.color_select(point, self.tolerance) {
+                    Ok(mask) => self.select(Some(mask)),
+                    Err(error) => self.status = error.to_string(),
+                }
+                return;
+            }
+            Tool::Text => {
+                return;
+            }
             // Crop resizes the canvas for every layer, so it ignores the active
             // layer's lock or visibility.
-            Tool::Select | Tool::EllipseSelect | Tool::Lasso | Tool::Crop => (),
+            Tool::Select
+            | Tool::EllipseSelect
+            | Tool::Lasso
+            | Tool::Crop
+            | Tool::PolygonSelect
+            | Tool::PaintSelect => (),
             _ if self.layer().locked() || !self.layer().visible() => {
                 self.status = "Unlock and show the active layer to edit it".into();
                 return;
@@ -285,6 +430,7 @@ impl Document {
         } else {
             self.colors.get(slot)
         };
+        let color2 = self.colors.get(1 - slot);
         let mut gesture = Gesture {
             tool,
             button,
@@ -292,10 +438,14 @@ impl Document {
             anchor: point,
             current: point,
             color,
+            color2,
             last: None,
             stroke: Vec::new(),
             path: Vec::new(),
+            brush_size: self.brush_size,
+            tolerance: self.tolerance,
             tile: self.view.tile,
+            paint: None,
         };
         gesture.update(Some(point));
         self.gesture = Some(gesture);
@@ -316,7 +466,10 @@ impl Document {
             );
         } else if let Some(mask) = gesture.marquee() {
             self.select(Some(mask));
-        } else if matches!(gesture.tool, Tool::Lasso | Tool::EllipseSelect) {
+        } else if matches!(
+            gesture.tool,
+            Tool::Lasso | Tool::EllipseSelect | Tool::PaintSelect
+        ) {
             self.status = "Drag a larger area to select".into();
         } else if let Some(edit) = gesture.edit(self) {
             self.apply(edit);

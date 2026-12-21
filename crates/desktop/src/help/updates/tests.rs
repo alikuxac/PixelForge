@@ -354,7 +354,20 @@ fn desktop_menu_starts_at_file_and_edit_actions_work_at_minimum_size() {
     click(&mut app, &ctx, size, pos);
     frame(&mut app, &ctx, size, vec![]);
     let output = frame(&mut app, &ctx, size, vec![]);
-    let pos = bounds(&output, "Select all").center();
+    // "Select all" also labels a button in the selection panel, which the open
+    // popup covers. The menu item is painted last, so take the last match.
+    let pos = output
+        .shapes
+        .iter()
+        .rev()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Select all" => {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("Select all menu item")
+        .center();
     click(&mut app, &ctx, size, pos);
     assert!(app.editor.selection().is_some());
     assert_eq!(app.editor.revision(), 0);

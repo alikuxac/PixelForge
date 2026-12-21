@@ -11,6 +11,7 @@ fn multilayer_animation_round_trip_restores_the_editable_project() -> Result<()>
     editor.apply(&[Command::Fill {
         at: p,
         color: palette[0],
+        tolerance: 0,
     }])?;
     editor.edit(&Edit::AddLayer)?;
     editor.apply(&[Command::Line {

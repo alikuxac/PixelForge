@@ -151,7 +151,7 @@ fn proposals_are_bound_to_editor_revision_layer_frame_and_full_mask() {
     editor.edit(&Edit::DuplicateFrame).unwrap();
     let rectangle = Selection::rectangle(ORIGIN, Point::new(1, 1)).unwrap();
     let source = Cel::from_pixels(2, 2, ORIGIN, vec![BLUE, BLUE, BLUE, CLEAR]).unwrap();
-    let sparse = Selection::wand(&source, ORIGIN).unwrap();
+    let sparse = Selection::wand(&source, ORIGIN, 0).unwrap();
     assert_eq!(rectangle.bounds(), sparse.bounds());
     editor.set_selection(Some(rectangle)).unwrap();
     for change in 0..4 {
@@ -183,6 +183,7 @@ fn splitting_draws_and_interleaving_edits_does_not_reset_the_budget() {
     let fill = Command::Fill {
         at: ORIGIN,
         color: CLEAR,
+        tolerance: 0,
     };
     let many = Edit::Draw(vec![fill; MAX_COMMANDS_PER_BATCH / 2]);
     assert!(matches!(

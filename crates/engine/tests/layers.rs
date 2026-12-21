@@ -1,5 +1,6 @@
 use pixelforge_engine::{
-    Cel, Command, Edit, Editor, EngineError, MAX_LAYERS, Point, Rgba, Selection, Transform,
+    BlendMode, Cel, Command, Edit, Editor, EngineError, MAX_LAYERS, Point, Rgba, Selection,
+    Transform,
 };
 
 const CLEAR: Rgba = [0; 4];
@@ -292,15 +293,17 @@ fn masked_draw_and_clear_preserve_holes_and_block_disconnected_fill() {
     let mut editor = blank(3, 3);
     editor.apply(&[dot(Point::new(1, 2), BLUE)]).unwrap();
     editor
-        .set_selection(Some(Selection::wand(&source, ORIGIN).unwrap()))
+        .set_selection(Some(Selection::wand(&source, ORIGIN, 0).unwrap()))
         .unwrap();
     let fill = Command::Fill {
         at: ORIGIN,
         color: RED,
+        tolerance: 0,
     };
     let outside = Command::Fill {
         at: Point::new(1, 0),
         color: BLUE,
+        tolerance: 0,
     };
     let preview = editor.preview(&[fill, outside]).unwrap();
     assert_eq!(
@@ -372,4 +375,153 @@ fn layer_limit_still_allows_undo_and_redo() {
     assert_eq!(editor.layers().len(), MAX_LAYERS - 1);
     assert!(editor.redo());
     assert_eq!(editor.layers().len(), MAX_LAYERS);
+}
+
+#[test]
+fn blend_modes_change_the_composite_not_just_the_stored_setting() {
+    let mut editor = blank(1, 1);
+    editor.apply(&[dot(ORIGIN, [200, 100, 50, 255])]).unwrap();
+    editor.edit(&Edit::AddLayer).unwrap();
+    editor.apply(&[dot(ORIGIN, [100, 200, 150, 255])]).unwrap();
+    let normal = editor.composite().get(ORIGIN).unwrap();
+    assert_eq!(normal, [100, 200, 150, 255]);
+
+    editor
+        .edit(&Edit::SetBlendMode(BlendMode::Multiply))
+        .unwrap();
+    let multiplied = editor.composite().get(ORIGIN).unwrap();
+    assert_eq!(multiplied, [78, 78, 29, 255]);
+    assert_ne!(multiplied, normal);
+
+    editor.edit(&Edit::SetBlendMode(BlendMode::Screen)).unwrap();
+    assert_eq!(
+        editor.composite().get(ORIGIN).unwrap(),
+        [222, 222, 171, 255]
+    );
+
+    editor
+        .edit(&Edit::SetBlendMode(BlendMode::Difference))
+        .unwrap();
+    assert_eq!(
+        editor.composite().get(ORIGIN).unwrap(),
+        [100, 100, 100, 255]
+    );
+
+    // Undo returns to the previous mode and its composite.
+    assert!(editor.undo());
+    assert_eq!(
+        editor.composite().get(ORIGIN).unwrap(),
+        [222, 222, 171, 255]
+    );
+    assert_eq!(editor.layers()[1].blend_mode(), BlendMode::Screen);
+}
+
+#[test]
+fn blend_mode_leaves_transparent_destination_untouched() {
+    let mut editor = blank(2, 1);
+    editor.edit(&Edit::AddLayer).unwrap();
+    editor.apply(&[dot(ORIGIN, [100, 200, 150, 255])]).unwrap();
+    editor
+        .edit(&Edit::SetBlendMode(BlendMode::Multiply))
+        .unwrap();
+    // Nothing underneath: a blend mode must not darken against empty space.
+    assert_eq!(
+        editor.composite().get(ORIGIN).unwrap(),
+        [100, 200, 150, 255]
+    );
+    assert_eq!(editor.composite().get(Point::new(1, 0)).unwrap(), CLEAR);
+}
+
+#[test]
+fn blend_mode_survives_merge_down() {
+    let mut editor = blank(1, 1);
+    editor.apply(&[dot(ORIGIN, [200, 100, 50, 255])]).unwrap();
+    editor.edit(&Edit::AddLayer).unwrap();
+    editor.apply(&[dot(ORIGIN, [100, 200, 150, 255])]).unwrap();
+    editor
+        .edit(&Edit::SetBlendMode(BlendMode::Multiply))
+        .unwrap();
+    let expected = editor.composite().get(ORIGIN).unwrap();
+    editor.edit(&Edit::MergeDown).unwrap();
+    assert_eq!(editor.layers().len(), 1);
+    assert_eq!(editor.cel().get(ORIGIN).unwrap(), expected);
+}
+
+#[test]
+fn clipped_layer_only_shows_where_the_layer_below_is_opaque() {
+    let mut editor = blank(3, 1);
+    editor.apply(&[dot(Point::new(0, 0), RED)]).unwrap();
+    editor.edit(&Edit::AddLayer).unwrap();
+    editor
+        .apply(&[Command::Line {
+            from: Point::new(0, 0),
+            to: Point::new(2, 0),
+            color: BLUE,
+        }])
+        .unwrap();
+    // Unclipped, the blue layer covers the whole row.
+    assert_eq!(editor.composite().get(Point::new(2, 0)), Some(BLUE));
+    editor.edit(&Edit::SetClipped(true)).unwrap();
+    assert_eq!(editor.composite().get(Point::new(0, 0)), Some(BLUE));
+    assert_eq!(editor.composite().get(Point::new(1, 0)), Some(CLEAR));
+    assert_eq!(editor.composite().get(Point::new(2, 0)), Some(CLEAR));
+    // The layer's own pixels are untouched by the clip.
+    assert_eq!(editor.cel().get(Point::new(2, 0)), Some(BLUE));
+}
+
+#[test]
+fn clipped_layer_follows_a_partially_transparent_base() {
+    let mut editor = blank(2, 1);
+    editor
+        .apply(&[dot(Point::new(0, 0), [255, 0, 0, 128])])
+        .unwrap();
+    editor.edit(&Edit::AddLayer).unwrap();
+    editor
+        .apply(&[Command::Line {
+            from: Point::new(0, 0),
+            to: Point::new(1, 0),
+            color: BLUE,
+        }])
+        .unwrap();
+    editor.edit(&Edit::SetClipped(true)).unwrap();
+    // Half-opaque base gives half-opaque blue over it, not full blue.
+    let clipped = editor.composite().get(Point::new(0, 0)).unwrap();
+    assert_eq!(clipped[3], 192, "half-opaque base plus half-clipped blue");
+    assert_ne!(clipped, BLUE);
+    assert_eq!(editor.composite().get(Point::new(1, 0)), Some(CLEAR));
+}
+
+#[test]
+fn a_clipped_layer_with_no_base_is_invisible() {
+    let mut editor = blank(1, 1);
+    editor.edit(&Edit::AddLayer).unwrap();
+    editor.apply(&[dot(ORIGIN, BLUE)]).unwrap();
+    editor.edit(&Edit::SetClipped(true)).unwrap();
+    // Bottom layer cannot clip to anything, so it must not paint.
+    assert_eq!(editor.composite().get(ORIGIN), Some(CLEAR));
+    assert_eq!(editor.cel().get(ORIGIN), Some(BLUE));
+}
+
+#[test]
+fn clipping_is_undoable_and_survives_merge_down() {
+    let mut editor = blank(2, 1);
+    editor.apply(&[dot(Point::new(0, 0), RED)]).unwrap();
+    editor.edit(&Edit::AddLayer).unwrap();
+    editor
+        .apply(&[Command::Line {
+            from: Point::new(0, 0),
+            to: Point::new(1, 0),
+            color: BLUE,
+        }])
+        .unwrap();
+    editor.edit(&Edit::SetClipped(true)).unwrap();
+    let expected = editor.composite().get(Point::new(1, 0)).unwrap();
+    assert_eq!(expected, CLEAR);
+    assert!(editor.undo());
+    assert_eq!(editor.composite().get(Point::new(1, 0)), Some(BLUE));
+    assert!(editor.redo());
+    editor.edit(&Edit::MergeDown).unwrap();
+    assert_eq!(editor.layers().len(), 1);
+    assert_eq!(editor.cel().get(Point::new(1, 0)), Some(CLEAR));
+    assert_eq!(editor.cel().get(Point::new(0, 0)), Some(BLUE));
 }

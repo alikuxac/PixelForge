@@ -331,3 +331,200 @@ fn tiled_operations_reject_coordinates_far_outside_the_canvas() {
         assert!(preview(&text).is_err(), "{text}");
     }
 }
+
+#[test]
+fn brush_and_tolerance_operations_validate_and_apply() {
+    let editor = blank();
+    let schema = edit_schema();
+    let alternatives = schema["properties"]["commands"]["items"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let response = json!({"summary":"Wide stroke","commands":[
+        {"op":"brush","x":2,"y":2,"x2":4,"y2":2,"color":"#ff0000","size":3},
+        {"op":"fill_tolerance","x":0,"y":0,"color":"#00ff00","tolerance":8}
+    ]});
+    for command in response["commands"].as_array().unwrap() {
+        let variant = alternatives
+            .iter()
+            .find(|alt| {
+                alt["properties"]["op"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&command["op"])
+            })
+            .unwrap_or_else(|| panic!("missing schema variant for {command}"));
+        assert_eq!(variant["additionalProperties"], false);
+        let keys = variant["required"].as_array().unwrap();
+        assert_eq!(keys.len(), command.as_object().unwrap().len());
+    }
+    let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
+    let batch = proposal.batch;
+    let composite = batch.composite_frame(0).unwrap();
+    // The 3 px brush centred on y=2 covers rows 1..=3.
+    assert_eq!(composite.get(Point::new(2, 1)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(4, 3)), Some([255, 0, 0, 255]));
+    // The tolerance fill floods the remaining transparent pixels but leaves the
+    // opaque brush stroke alone.
+    assert_eq!(composite.get(Point::new(0, 0)), Some([0, 255, 0, 255]));
+    assert_eq!(composite.get(Point::new(2, 1)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(7, 7)), Some([0, 255, 0, 255]));
+}
+
+#[test]
+fn brush_and_tolerance_operations_reject_bad_values() {
+    let editor = blank();
+    let preview = |text: &str| Proposal::prepare(editor.snapshot(), text);
+    for op in [
+        json!({"op":"brush","x":0,"y":0,"x2":1,"y2":0,"color":"#ffffff","size":0}),
+        json!({"op":"brush","x":0,"y":0,"x2":1,"y2":0,"color":"#ffffff","size":65}),
+        json!({"op":"tiled_brush","x":0,"y":0,"x2":1,"y2":0,"color":"#ffffff","size":0}),
+        json!({"op":"fill_tolerance","x":0,"y":0,"color":"#ffffff","tolerance":256}),
+    ] {
+        let text = json!({"summary":"bad","commands":[op]}).to_string();
+        assert!(preview(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_tiled_brush_operation_wraps_across_the_edge() {
+    let editor = blank();
+    let response = json!({"summary":"Wrap","commands":[
+        {"op":"tiled_brush","x":0,"y":0,"x2":0,"y2":0,"color":"#ff0000","size":3}
+    ]});
+    let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
+    let composite = proposal.batch.composite_frame(0).unwrap();
+    assert_eq!(composite.get(Point::new(0, 0)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(7, 0)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(0, 7)), Some([255, 0, 0, 255]));
+}
+
+#[test]
+fn gradient_text_and_selection_operations_validate_and_apply() {
+    let editor = blank();
+    let schema = edit_schema();
+    let alternatives = schema["properties"]["commands"]["items"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let response = json!({"summary":"Ramp and label","commands":[
+        {"op":"gradient","x":0,"y":0,"x2":7,"y2":0,"start":"#ff0000","end":"#0000ff","dither":false},
+        {"op":"text","text":"A","x":1,"y":4,"color":"#ffffff","scale":1},
+        {"op":"color_select","x":0,"y":0,"tolerance":4},
+        {"op":"invert_selection"}
+    ]});
+    for command in response["commands"].as_array().unwrap() {
+        let variant = alternatives
+            .iter()
+            .find(|alt| {
+                alt["properties"]["op"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&command["op"])
+            })
+            .unwrap_or_else(|| panic!("missing schema variant for {command}"));
+        assert_eq!(variant["additionalProperties"], false);
+        let keys = variant["required"].as_array().unwrap();
+        assert_eq!(keys.len(), command.as_object().unwrap().len());
+    }
+    let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
+    let batch = proposal.batch;
+    let composite = batch.composite_frame(0).unwrap();
+    // The gradient runs red at x=0 to blue at x=7.
+    assert_eq!(composite.get(Point::new(0, 0)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(7, 0)), Some([0, 0, 255, 255]));
+    // The text stamped white pixels at y=4.
+    assert_eq!(composite.get(Point::new(2, 4)), Some([255, 255, 255, 255]));
+}
+
+#[test]
+fn gradient_text_and_selection_operations_reject_bad_values() {
+    let editor = blank();
+    let preview = |text: &str| Proposal::prepare(editor.snapshot(), text);
+    for op in [
+        json!({"op":"text","text":"","x":0,"y":0,"color":"#ffffff","scale":1}),
+        json!({"op":"text","text":"A","x":0,"y":0,"color":"#ffffff","scale":0}),
+        json!({"op":"text","text":"A","x":0,"y":0,"color":"#ffffff","scale":17}),
+    ] {
+        let text = json!({"summary":"bad","commands":[op]}).to_string();
+        assert!(preview(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn effect_and_canvas_operations_validate_and_apply() {
+    let editor = blank();
+    let schema = edit_schema();
+    let alternatives = schema["properties"]["commands"]["items"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let response = json!({"summary":"Posterize and scale","commands":[
+        {"op":"effect","kind":"posterize","amount":2,"seed":0},
+        {"op":"resize_canvas","width":12,"height":12,"anchor":0},
+        {"op":"scale_canvas","factor":2}
+    ]});
+    for command in response["commands"].as_array().unwrap() {
+        let variant = alternatives
+            .iter()
+            .find(|alt| {
+                alt["properties"]["op"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&command["op"])
+            })
+            .unwrap_or_else(|| panic!("missing schema variant for {command}"));
+        assert_eq!(variant["additionalProperties"], false);
+        let keys = variant["required"].as_array().unwrap();
+        assert_eq!(keys.len(), command.as_object().unwrap().len());
+    }
+    let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
+    assert_eq!(proposal.batch.canvas_size(), [24, 24]);
+}
+
+#[test]
+fn effect_and_canvas_operations_reject_bad_values() {
+    let editor = blank();
+    let preview = |text: &str| Proposal::prepare(editor.snapshot(), text);
+    for op in [
+        json!({"op":"effect","kind":"posterize","amount":1,"seed":0}),
+        json!({"op":"effect","kind":"blur","amount":0,"seed":0}),
+        json!({"op":"effect","kind":"noise","amount":0,"seed":0}),
+        json!({"op":"effect","kind":"unknown","amount":1,"seed":0}),
+        json!({"op":"resize_canvas","width":0,"height":4,"anchor":0}),
+        json!({"op":"resize_canvas","width":4,"height":4,"anchor":3}),
+        json!({"op":"scale_canvas","factor":1}),
+        json!({"op":"scale_canvas","factor":17}),
+    ] {
+        let text = json!({"summary":"bad","commands":[op]}).to_string();
+        assert!(preview(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn curve_operation_draws_a_bent_line() {
+    let editor = blank();
+    let response = json!({"summary":"Arc","commands":[
+        {"op":"curve","x":0,"y":7,"x2":7,"y2":7,"cx":4,"cy":0,"color":"#FF0000"}
+    ]});
+    let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
+    assert_eq!(proposal.command_count, 1);
+    let composite = proposal.batch.composite_frame(0).unwrap();
+    assert_eq!(composite.get(Point::new(0, 7)), Some([255, 0, 0, 255]));
+    assert_eq!(composite.get(Point::new(7, 7)), Some([255, 0, 0, 255]));
+    // The bend lifts the middle of the arc above the straight chord.
+    assert_eq!(composite.get(Point::new(4, 4)), Some([255, 0, 0, 255]));
+    assert_ne!(composite.get(Point::new(4, 7)), Some([255, 0, 0, 255]));
+}
+
+#[test]
+fn curve_operation_requires_every_field() {
+    let editor = blank();
+    for op in [
+        json!({"op":"curve","x":0,"y":0,"x2":4,"y2":4,"cx":2,"color":"#FF0000"}),
+        json!({"op":"curve","x":0,"y":0,"x2":4,"y2":4,"cx":2,"cy":2}),
+    ] {
+        let text = json!({"summary":"bad","commands":[op]}).to_string();
+        assert!(
+            Proposal::prepare(editor.snapshot(), &text).is_err(),
+            "{text}"
+        );
+    }
+}

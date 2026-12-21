@@ -1,4 +1,4 @@
-use super::{Cel, EngineError, Point, validate_dimensions};
+use super::{Cel, EngineError, Point, Rgba, line_points, validate_dimensions};
 use std::sync::Arc;
 
 /// A nonempty, tightly cropped mask in signed document coordinates.
@@ -8,6 +8,20 @@ pub struct Selection {
     width: u32,
     height: u32,
     mask: Arc<[bool]>,
+}
+
+/// How two masks combine. Used by the selection tools' mode buttons.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Combine {
+    /// The new mask replaces the old one. This is the default.
+    #[default]
+    Replace,
+    /// Union: pixels in either mask.
+    Add,
+    /// Difference: pixels in the first mask but not the second.
+    Subtract,
+    /// Intersection: pixels in both masks.
+    Intersect,
 }
 
 /// Resize and quarter turns are anchored at the selection's top left.
@@ -167,12 +181,78 @@ impl Selection {
         Self::crop(origin, width, mask).map_err(|_| EngineError::InvalidSelection)
     }
 
-    /// Selects the four-connected region with exactly the seed's RGBA bytes.
-    pub fn wand(cel: &Cel, at: Point) -> Result<Self, EngineError> {
+    /// Selects every pixel in the cel within `tolerance` of the seed's RGBA
+    /// bytes, regardless of connectivity. Zero is an exact match.
+    pub fn color(cel: &Cel, at: Point, tolerance: u8) -> Result<Self, EngineError> {
+        let seed = cel
+            .index_of(at)
+            .ok_or(EngineError::CoordinateOutOfBounds { point: at })?;
+        let target = cel.pixels()[seed];
+        let close = |pixel: Rgba| {
+            pixel
+                .iter()
+                .zip(target.iter())
+                .all(|(a, b)| a.abs_diff(*b) <= tolerance)
+        };
+        let mask: Vec<bool> = cel.pixels().iter().map(|&pixel| close(pixel)).collect();
+        Self::crop(cel.offset(), cel.width(), mask)
+    }
+
+    /// Combine this mask with another. Returns None when nothing is selected
+    /// afterwards, so a subtract that removes everything clears the selection.
+    pub fn combine(&self, other: &Self, mode: Combine) -> Option<Self> {
+        let (a, b) = (self.bounds(), other.bounds());
+        let left = a.0.x.min(b.0.x);
+        let top = a.0.y.min(b.0.y);
+        let right = a.1.x.max(b.1.x);
+        let bottom = a.1.y.max(b.1.y);
+        let width = right.checked_sub(left)?.checked_add(1)? as u32;
+        let height = bottom.checked_sub(top)?.checked_add(1)? as u32;
+        let origin = Point::new(left, top);
+        validate_dimensions(width, height, origin).ok()?;
+        let mut mask = Vec::with_capacity(width as usize * height as usize);
+        for y in top..=bottom {
+            for x in left..=right {
+                let point = Point::new(x, y);
+                let (in_a, in_b) = (self.contains(point), other.contains(point));
+                mask.push(match mode {
+                    Combine::Replace => in_b,
+                    Combine::Add => in_a || in_b,
+                    Combine::Subtract => in_a && !in_b,
+                    Combine::Intersect => in_a && in_b,
+                });
+            }
+        }
+        Self::from_mask(origin, width, height, mask).ok()
+    }
+
+    /// Select every canvas pixel this mask does not cover. Returns None when
+    /// the mask already covers the whole canvas.
+    pub fn invert(&self, [width, height]: [u32; 2]) -> Option<Self> {
+        validate_dimensions(width, height, Point::default()).ok()?;
+        let mut mask = Vec::with_capacity(width as usize * height as usize);
+        for y in 0..height as i32 {
+            for x in 0..width as i32 {
+                mask.push(!self.contains(Point::new(x, y)));
+            }
+        }
+        Self::from_mask(Point::default(), width, height, mask).ok()
+    }
+
+    /// Selects the four-connected region whose pixels are within `tolerance`
+    /// of the seed's RGBA bytes on every channel. Zero is an exact match.
+    pub fn wand(cel: &Cel, at: Point, tolerance: u8) -> Result<Self, EngineError> {
         let seed = cel
             .index_of(at)
             .ok_or(EngineError::CoordinateOutOfBounds { point: at })?;
         let pixels = cel.pixels();
+        let target = pixels[seed];
+        let close = |pixel: Rgba| {
+            pixel
+                .iter()
+                .zip(target.iter())
+                .all(|(a, b)| a.abs_diff(*b) <= tolerance)
+        };
         let mut mask = vec![false; pixels.len()];
         let mut pending = vec![seed as u32];
         let width = cel.width() as usize;
@@ -180,7 +260,7 @@ impl Selection {
         while let Some(index) = pending.pop() {
             let i = index as usize;
             let mut visit = |j: usize| {
-                if !mask[j] && pixels[j] == pixels[seed] {
+                if !mask[j] && close(pixels[j]) {
                     mask[j] = true;
                     pending.push(j as u32);
                 }
@@ -199,6 +279,37 @@ impl Selection {
             }
         }
         Self::crop(cel.offset(), cel.width(), mask)
+    }
+
+    /// The square brush stamp swept along `from`..`to`, the same shape the
+    /// brush command draws. Used by the paint-select tool, which unions these
+    /// stamps into a mask.
+    pub fn brush(from: Point, to: Point, size: u32) -> Result<Self, EngineError> {
+        let size = i64::from(size.max(1));
+        let start = -(size / 2);
+        let end = start + size - 1;
+        let left = i64::from(from.x.min(to.x)) + start;
+        let top = i64::from(from.y.min(to.y)) + start;
+        let right = i64::from(from.x.max(to.x)) + end;
+        let bottom = i64::from(from.y.max(to.y)) + end;
+        let origin = Point::new(left as i32, top as i32);
+        let width = (right - left + 1) as u32;
+        let height = (bottom - top + 1) as u32;
+        let len = validate_dimensions(width, height, origin)
+            .map_err(|_| EngineError::InvalidSelection)?;
+        let mut mask = vec![false; len];
+        line_points(from, to, |point| {
+            for dy in start..=end {
+                for dx in start..=end {
+                    let x = i64::from(point.x) + dx - left;
+                    let y = i64::from(point.y) + dy - top;
+                    if x >= 0 && y >= 0 && x < i64::from(width) && y < i64::from(height) {
+                        mask[y as usize * width as usize + x as usize] = true;
+                    }
+                }
+            }
+        });
+        Self::from_mask(origin, width, height, mask)
     }
 
     /// Build a mask from a row-major buffer, trimming empty margins.
@@ -280,6 +391,42 @@ impl Selection {
         (0..i64::from(self.width)).contains(&x)
             && (0..i64::from(self.height)).contains(&y)
             && self.mask[y as usize * self.width as usize + x as usize]
+    }
+
+    /// Move the whole mask by a delta. Returns None when the result would
+    /// leave valid document coordinates.
+    pub(super) fn translated(&self, delta: Point) -> Option<Self> {
+        let origin = Point::new(
+            self.origin.x.checked_add(delta.x)?,
+            self.origin.y.checked_add(delta.y)?,
+        );
+        validate_dimensions(self.width, self.height, origin).ok()?;
+        Some(Self {
+            origin,
+            width: self.width,
+            height: self.height,
+            mask: self.mask.clone(),
+        })
+    }
+
+    /// Scale the mask by an integer factor with nearest neighbor.
+    pub(super) fn scaled(&self, factor: u32) -> Option<Self> {
+        let width = self.width.checked_mul(factor)?;
+        let height = self.height.checked_mul(factor)?;
+        let origin = Point::new(
+            self.origin.x.checked_mul(factor as i32)?,
+            self.origin.y.checked_mul(factor as i32)?,
+        );
+        validate_dimensions(width, height, origin).ok()?;
+        let mut mask = Vec::with_capacity(width as usize * height as usize);
+        for y in 0..height {
+            let sy = (y / factor) as usize;
+            for x in 0..width {
+                let sx = (x / factor) as usize;
+                mask.push(self.mask[sy * self.width as usize + sx]);
+            }
+        }
+        Self::from_mask(origin, width, height, mask).ok()
     }
 
     /// Intersect the mask with a canvas crop rectangle and re-origin it so the
@@ -407,20 +554,20 @@ mod tests {
                 rgba(1),
             ],
         );
-        let s = Selection::wand(&c, Point::new(-1, 4)).unwrap();
+        let s = Selection::wand(&c, Point::new(-1, 4), 0).unwrap();
         assert_eq!(s.bounds(), (Point::new(-1, 4), Point::new(-1, 4)));
         assert_eq!(s.mask(), &[true]);
-        let s = Selection::wand(&c, Point::new(0, 5)).unwrap();
+        let s = Selection::wand(&c, Point::new(0, 5), 0).unwrap();
         assert_eq!(s.bounds(), (Point::new(0, 5), Point::new(0, 5)));
     }
 
     #[test]
     fn wand_includes_neighbor_pixels_with_exact_alpha_and_rejects_bad_seed() {
         let c = cel(3, 1, Point::new(0, 0), vec![rgba(7), rgba(7), [7, 0, 0, 0]]);
-        let s = Selection::wand(&c, Point::new(0, 0)).unwrap();
+        let s = Selection::wand(&c, Point::new(0, 0), 0).unwrap();
         assert_eq!(s.bounds(), (Point::new(0, 0), Point::new(1, 0)));
         assert_eq!(s.mask(), &[true, true]);
-        assert!(Selection::wand(&c, Point::new(3, 0)).is_err());
+        assert!(Selection::wand(&c, Point::new(3, 0), 0).is_err());
     }
 
     #[test]
@@ -484,7 +631,7 @@ mod tests {
             Point::default(),
             vec![rgba(1), rgba(1), rgba(1), rgba(1), rgba(2), rgba(3)],
         );
-        let s = Selection::wand(&c, Point::default()).unwrap();
+        let s = Selection::wand(&c, Point::default(), 0).unwrap();
         let (turned, mask) = s.transform(&c, Transform::RotateCw).unwrap();
         assert_eq!((mask.width(), mask.height()), (2, 3));
         assert_eq!(mask.mask(), &[true, true, false, true, false, true]);
@@ -541,7 +688,7 @@ mod tests {
                 rgba(2),
             ],
         );
-        let s = Selection::wand(&c, Point::default()).unwrap();
+        let s = Selection::wand(&c, Point::default(), 0).unwrap();
         assert_eq!(
             s.transform(
                 &c,

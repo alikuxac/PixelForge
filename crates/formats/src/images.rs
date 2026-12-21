@@ -359,6 +359,34 @@ pub fn export_gif(editor: &Editor, writer: impl Write) -> Result<()> {
     Ok(())
 }
 
+/// Write a looping animated PNG. Every frame is a full-canvas RGBA image with
+/// its own delay, so the animation is lossless and keeps full 8-bit alpha.
+pub fn export_apng(editor: &Editor, writer: impl Write) -> Result<()> {
+    let [width, height] = editor.canvas_size();
+    let frames = editor.frame_count();
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    if frames > 1 {
+        encoder.set_animated(u32::try_from(frames)?, 0)?;
+        encoder.set_sep_def_img(false)?;
+    }
+    let mut png = encoder.write_header()?;
+    for index in 0..frames {
+        if frames > 1 {
+            // APNG delays are a rational number of seconds. Milliseconds over
+            // 1000 keeps every duration exact up to the document limit.
+            png.set_frame_delay(u16::try_from(editor.frame_duration(index)?)?, 1000)?;
+            png.set_dispose_op(png::DisposeOp::Background)?;
+            png.set_blend_op(png::BlendOp::Source)?;
+        }
+        let composite = editor.composite_frame(index)?;
+        png.write_image_data(composite.pixels().as_flattened())?;
+    }
+    png.finish()?;
+    Ok(())
+}
+
 // Some decoders clear opaque frames to an opaque background even when the
 // next frame is transparent. Give every animated frame a transparent index.
 fn reserve_clear_color(frame: &mut gif::Frame<'_>) {
@@ -437,6 +465,7 @@ mod tests {
         editor.apply(&[Command::Fill {
             at: Point::default(),
             color: A,
+            tolerance: 0,
         }])?;
         editor.edit(&Edit::SetVisible(false))?;
         let mut bytes = vec![];

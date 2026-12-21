@@ -43,6 +43,9 @@ struct LayerMeta {
     visible: bool,
     locked: bool,
     opacity: u8,
+    // Files written before clipping masks existed have no such field.
+    #[serde(default)]
+    clipped: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,6 +87,7 @@ pub fn save_pxf(editor: &Editor, palette: &[Rgba], writer: impl Write + Seek) ->
                 visible: l.visible,
                 locked: l.locked,
                 opacity: l.opacity,
+                clipped: l.clipped,
             })
             .collect(),
         frames: project
@@ -204,6 +208,7 @@ pub fn load_pxf(reader: impl Read + Seek) -> Result<NativeProject> {
                 visible: l.visible,
                 locked: l.locked,
                 opacity: l.opacity,
+                clipped: l.clipped,
             })
             .collect(),
         frames,

@@ -82,6 +82,7 @@ fn tiled_fill_spreads_across_edges() {
         .edit(&Edit::DrawTiled(vec![Command::Fill {
             at: Point::new(0, 0),
             color: BLUE,
+            tolerance: 0,
         }]))
         .unwrap();
     for y in 0..4 {

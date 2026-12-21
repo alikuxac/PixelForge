@@ -28,7 +28,7 @@ use files::{Dialog, Files, Output};
 use i18n::{Language, Translator};
 use pixelforge_engine::{Cel, Clipboard, Edit, Editor, Layer, Point, Selection, Transform};
 use timeline::Timeline;
-use tools::{CropRegion, Gesture, TOOLS, Tool};
+use tools::{CropRegion, CurveDraft, Gesture, PolygonDraft, TOOLS, Tool};
 use viewport::Viewport;
 #[cfg(windows)]
 use windows_loop::run_native;
@@ -41,7 +41,19 @@ struct Document {
     size: [u32; 2],
     colors: Colors,
     filled: bool,
+    /// Ordered dithering for the gradient tool.
+    dither: bool,
+    /// How a new selection combines with the existing one.
+    combine: pixelforge_engine::Combine,
+    /// Square brush side in pixels for the pencil and eraser. 1 draws single pixels.
+    brush_size: u32,
+    /// Per-channel color tolerance for the bucket fill and the wand, 0..=255.
+    tolerance: u8,
     gesture: Option<Gesture>,
+    /// A curve waiting for its control point.
+    curve: Option<CurveDraft>,
+    /// A polygon being built click by click.
+    polygon: Option<PolygonDraft>,
     view: Viewport,
     status: String,
     name: String,
@@ -102,7 +114,13 @@ impl Document {
             size,
             colors: Colors::default(),
             filled: false,
+            dither: false,
+            combine: pixelforge_engine::Combine::Replace,
+            brush_size: 1,
+            tolerance: 0,
             gesture: None,
+            curve: None,
+            polygon: None,
             view: Viewport::default(),
             status: "Ready".into(),
             resize: size,
@@ -139,6 +157,19 @@ impl Document {
     }
     fn select(&mut self, mask: Option<Selection>) {
         self.crop = None;
+        // A new mask combines with the existing selection when a combine mode
+        // other than Replace is active.
+        let mask = match (mask, self.combine) {
+            (Some(new), mode)
+                if mode != pixelforge_engine::Combine::Replace
+                    && self.editor.selection().is_some() =>
+            {
+                self.editor
+                    .selection()
+                    .and_then(|old| old.combine(&new, mode))
+            }
+            (other, _) => other,
+        };
         self.status = match self.editor.set_selection(mask) {
             Ok(()) => {
                 self.sync_dimensions();
@@ -151,6 +182,14 @@ impl Document {
             }
             Err(error) => error.to_string(),
         };
+    }
+    fn invert_selection(&mut self) {
+        let Some(mask) = self.editor.selection() else {
+            self.status = "Select something first".into();
+            return;
+        };
+        let inverted = mask.invert(self.size);
+        self.select(inverted);
     }
     fn select_all(&mut self) {
         let end = Point::new(self.size[0] as i32 - 1, self.size[1] as i32 - 1);
@@ -172,7 +211,10 @@ impl Document {
                 if matches!(edit, Edit::Transform(_) | Edit::Paste { .. }) {
                     self.sync_dimensions();
                 }
-                if matches!(edit, Edit::Crop { .. }) {
+                if matches!(
+                    edit,
+                    Edit::Crop { .. } | Edit::ResizeCanvas { .. } | Edit::ScaleCanvas { .. }
+                ) {
                     self.size = self.editor.canvas_size();
                     self.resize = self.size;
                     self.view.fit = true;
@@ -263,6 +305,13 @@ impl PixelForgeApp {
     /// Stop sharing the current document when it is replaced or closed.
     fn shortcut(&mut self, key: Key, mods: egui::Modifiers, ctx: &egui::Context) {
         if key == Key::Escape {
+            if self.curve.take().is_some() {
+                self.status = "Curve cancelled".into();
+                return;
+            }
+            if self.cancel_polygon() {
+                return;
+            }
             if self.crop.take().is_some() {
                 self.status = "Crop cancelled".into();
                 return;
@@ -313,6 +362,7 @@ impl PixelForgeApp {
         match key {
             Key::F1 => self.dialog = Some(Dialog::Shortcuts),
             Key::F4 => self.hide_panels = !self.hide_panels,
+            Key::Enter if self.polygon.is_some() => self.close_polygon(),
             Key::Enter if self.crop.is_some() => self.apply_crop(),
             Key::Enter => self.toggle_playback(),
             Key::F if mods.shift => self.apply(Edit::DuplicateFrame),
@@ -371,7 +421,88 @@ impl PixelForgeApp {
     fn begin(&mut self, button: egui::PointerButton, point: Point) {
         let slot = usize::from(button == egui::PointerButton::Secondary);
         let tool = self.tools[slot];
+        if tool == Tool::Text {
+            self.dialog = Some(Dialog::Text {
+                text: String::new(),
+                scale: 1,
+                at: point,
+                color: self.colors.get(slot),
+            });
+            return;
+        }
+        if tool == Tool::Curve {
+            self.curve_click(point, self.colors.get(slot));
+            return;
+        }
+        if tool == Tool::PolygonSelect {
+            self.polygon_click(point);
+            return;
+        }
         self.documents[self.active].begin_gesture(button, point, tool, self.mirror);
+    }
+    /// Three clicks: chord start, chord end, then the control point that bends
+    /// it. Escape cancels the draft.
+    fn curve_click(&mut self, point: Point, color: [u8; 4]) {
+        if self.layer().locked() || !self.layer().visible() {
+            self.status = "Unlock and show the active layer to edit it".into();
+            return;
+        }
+        match &mut self.curve {
+            None => {
+                self.curve = Some(CurveDraft {
+                    from: point,
+                    to: point,
+                    color,
+                });
+                self.status = "Click the curve end".into();
+            }
+            Some(draft) if draft.from == draft.to => {
+                draft.to = point;
+                self.status = "Click to bend the curve".into();
+            }
+            Some(draft) => {
+                let draft = *draft;
+                self.curve = None;
+                self.apply(draft.edit(point));
+            }
+        }
+    }
+    /// Each click adds a vertex; Enter or a click on the first vertex closes
+    /// the loop, Escape drops it.
+    fn polygon_click(&mut self, point: Point) {
+        let Some(draft) = &mut self.polygon else {
+            self.polygon = Some(PolygonDraft {
+                points: vec![point],
+                preview: Some(point),
+            });
+            self.status = "Click to add points, Enter to close".into();
+            return;
+        };
+        if draft.points.len() >= 3 && draft.points[0] == point {
+            self.close_polygon();
+            return;
+        }
+        if draft.points.last() != Some(&point) {
+            draft.points.push(point);
+        }
+        self.status = "Click to add points, Enter to close".into();
+    }
+    fn close_polygon(&mut self) {
+        let Some(draft) = self.polygon.take() else {
+            return;
+        };
+        match Selection::lasso(&draft.points) {
+            Ok(mask) => self.select(Some(mask)),
+            Err(_) => self.status = "A polygon needs three points with area".into(),
+        }
+    }
+    fn cancel_polygon(&mut self) -> bool {
+        if self.polygon.take().is_some() {
+            self.status = "Polygon cancelled".into();
+            true
+        } else {
+            false
+        }
     }
     fn finish(&mut self) {
         self.documents[self.active].finish_gesture();

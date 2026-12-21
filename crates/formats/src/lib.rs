@@ -9,14 +9,16 @@ use zip::ZipArchive;
 
 mod images;
 mod native;
+mod palette;
 mod pxo;
 
 pub use anyhow::Result;
 pub use images::{
-    ExportConfig, FrameRange, ScaleMode, export_gif, export_gif_custom, export_png,
+    ExportConfig, FrameRange, ScaleMode, export_apng, export_gif, export_gif_custom, export_png,
     export_png_custom, export_sheet, export_sheet_custom, import_png, write_png,
 };
 pub use native::{NativeProject, load_pxf, save_pxf};
+pub use palette::{MAX_PALETTE_COLORS, export_palette, import_palette};
 pub use pxo::import_pxo;
 
 #[derive(Debug)]

@@ -113,7 +113,7 @@ fn wand_outline_traces_a_hole_without_drawing_between_selected_neighbors() {
     let mut pixels = vec![[0; 4]; 9];
     pixels[4] = [255; 4];
     let cel = Cel::from_pixels(3, 3, Point::default(), pixels).unwrap();
-    let ring = Selection::wand(&cel, Point::default()).unwrap();
+    let ring = Selection::wand(&cel, Point::default(), 0).unwrap();
     let shapes = overlay(&ring, Rect::EVERYTHING);
     let Shape::Mesh(mesh) = &shapes[0].shape else {
         unreachable!()

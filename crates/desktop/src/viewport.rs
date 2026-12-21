@@ -1,6 +1,6 @@
 use crate::{PixelForgeApp, Tool, tools::CropRegion};
 use eframe::egui::{self, Color32, Event, PointerButton, Pos2, Rect, Vec2};
-use pixelforge_engine::{Cel, Edit, Editor, Point, Rgba, source_over};
+use pixelforge_engine::{Cel, Edit, Editor, Point, Rgba, Selection, source_over};
 use pixelforge_renderer::{
     CanvasTransform, MAX_ZOOM, paint_canvas_at, paint_selection, paint_tile_repeats, upload_cel,
 };
@@ -57,6 +57,10 @@ pub struct Viewport {
     pub grid: bool,
     /// Repeat the canvas around itself and wrap pointer input across edges.
     pub tile: bool,
+    /// Document-space x positions of vertical guides.
+    pub guides_x: Vec<i32>,
+    /// Document-space y positions of horizontal guides.
+    pub guides_y: Vec<i32>,
     pub hover: Option<Point>,
     pan: Vec2,
     panning: Option<(PointerButton, Pos2)>,
@@ -74,6 +78,8 @@ impl Default for Viewport {
             fit: true,
             grid: true,
             tile: false,
+            guides_x: Vec::new(),
+            guides_y: Vec::new(),
             hover: None,
             pan: Vec2::ZERO,
             panning: None,
@@ -206,6 +212,32 @@ fn paint_reference(ui: &egui::Ui, reference: &mut Option<Reference>, transform: 
 }
 
 /// Dim everything outside the crop rectangle and outline the kept pixels.
+fn paint_guides(ui: &egui::Ui, transform: CanvasTransform, xs: &[i32], ys: &[i32]) {
+    let canvas = transform.rect;
+    let clip = canvas
+        .intersect(transform.clip_rect)
+        .intersect(ui.clip_rect());
+    if !clip.is_positive() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(clip);
+    let stroke = egui::Stroke::new(1.0, Color32::from_rgb(120, 200, 255));
+    for &x in xs {
+        let pos = transform.document_pixel_rect(Point::new(x, 0)).min.x;
+        painter.line_segment(
+            [egui::pos2(pos, canvas.min.y), egui::pos2(pos, canvas.max.y)],
+            stroke,
+        );
+    }
+    for &y in ys {
+        let pos = transform.document_pixel_rect(Point::new(0, y)).min.y;
+        painter.line_segment(
+            [egui::pos2(canvas.min.x, pos), egui::pos2(canvas.max.x, pos)],
+            stroke,
+        );
+    }
+}
+
 fn paint_crop(ui: &egui::Ui, transform: CanvasTransform, region: CropRegion) {
     let canvas = transform.rect;
     let min = transform.document_pixel_rect(region.origin).min;
@@ -245,6 +277,19 @@ fn paint_crop(ui: &egui::Ui, transform: CanvasTransform, region: CropRegion) {
 }
 
 impl PixelForgeApp {
+    /// The polygon so far plus the hover point, as a mask the viewport can
+    /// paint while the artist is still clicking vertices.
+    fn polygon_marquee(&self) -> Option<Selection> {
+        let draft = self.polygon.as_ref()?;
+        let mut points = draft.points.clone();
+        if let Some(preview) = draft.preview
+            && points.last() != Some(&preview)
+        {
+            points.push(preview);
+        }
+        Selection::lasso(&points).ok()
+    }
+
     /// Map a pointer position to a document pixel, wrapping across canvas
     /// edges while tiling is on.
     fn document_point(&self, transform: &CanvasTransform, pos: Pos2) -> Option<Point> {
@@ -351,9 +396,13 @@ impl PixelForgeApp {
                 _ => (),
             }
         }
-        self.view.hover = pointer
+        let hover = pointer
             .filter(|&p| over_view(p))
             .and_then(|pos| self.document_point(&transform, pos));
+        self.view.hover = hover;
+        if let Some(draft) = &mut self.polygon {
+            draft.preview = hover;
+        }
         if self.view.panning.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if self.view.hover.is_some() {
@@ -402,6 +451,11 @@ impl PixelForgeApp {
                     .gesture
                     .as_ref()
                     .and_then(|gesture| gesture.edit(self))
+                    .or_else(|| {
+                        self.curve
+                            .zip(self.view.hover)
+                            .map(|(draft, control)| draft.edit(control))
+                    })
                     .or_else(|| self.opacity.map(Edit::SetOpacity))
                     .or_else(|| self.timeline.cel_opacity.map(Edit::SetCelOpacity));
                 let preview = edit
@@ -413,7 +467,8 @@ impl PixelForgeApp {
                             None
                         }
                     });
-                let marquee = self.gesture.as_ref().and_then(|g| g.marquee());
+                let gesture_marquee = self.gesture.as_ref().and_then(|g| g.marquee());
+                let marquee = gesture_marquee.or_else(|| self.polygon_marquee());
                 let mask = marquee
                     .as_ref()
                     .or_else(|| preview.as_ref().and_then(|p| p.selection()));
@@ -461,6 +516,7 @@ impl PixelForgeApp {
                 if let Some(region) = crop {
                     paint_crop(ui, transform, region);
                 }
+                paint_guides(ui, transform, &cur.view.guides_x, &cur.view.guides_y);
                 if let Some(point) = cur.view.hover
                     && self.gesture.is_none()
                     && self.view.panning.is_none()

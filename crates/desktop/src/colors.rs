@@ -152,7 +152,8 @@ impl Colors {
         self.picker.swap(0, 1);
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
+    pub fn ui(&mut self, ui: &mut Ui) -> PaletteAction {
+        let mut requested = PaletteAction::None;
         ui.scope(|ui| {
             let compact = ui.ctx().content_rect().height() < 700.0;
             let gap = if compact { 3.0 } else { 5.0 };
@@ -184,8 +185,9 @@ impl Colors {
                     RichText::new("Use RRGGBB or RRGGBBAA").small(),
                 );
             }
-            self.palette_ui(ui, compact, valid);
+            requested = self.palette_ui(ui, compact, valid);
         });
+        requested
     }
 
     fn target(&mut self, ui: &mut Ui, slot: usize, size: Vec2) {
@@ -279,12 +281,13 @@ impl Colors {
         }
     }
 
-    fn palette_ui(&mut self, ui: &mut Ui, compact: bool, valid: bool) {
+    fn palette_ui(&mut self, ui: &mut Ui, compact: bool, valid: bool) -> PaletteAction {
         let mut added = false;
+        let mut requested = PaletteAction::None;
         ui.horizontal(|ui| {
             let label = ui.label(RichText::new("Palette").strong());
             egui::ComboBox::from_id_salt("palette-preset")
-                .width(ui.available_width() - 30.0)
+                .width(ui.available_width() - 62.0)
                 .show_index(ui, &mut self.preset, PRESETS.len(), |index| {
                     PRESETS[index].0
                 })
@@ -303,6 +306,18 @@ impl Colors {
                 self.custom.push(color);
                 added = true;
             }
+            ui.menu_button("⋯", |ui| {
+                if ui.button("Import palette…").clicked() {
+                    requested = PaletteAction::Import;
+                    ui.close();
+                }
+                if ui.button("Export palette…").clicked() {
+                    requested = PaletteAction::Export;
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Import or export the project palette");
         });
         let height = if compact { 15.0 } else { 22.0 };
         ui.spacing_mut().item_spacing = Vec2::splat(3.0);
@@ -330,6 +345,7 @@ impl Colors {
                 });
             }
         });
+        requested
     }
 
     fn swatch(&mut self, ui: &mut Ui, size: Vec2, color: Rgba, custom: bool) {
@@ -396,6 +412,15 @@ fn preview([r, g, b, a]: Rgba) -> Color32 {
 enum Action {
     Swap,
     Add,
+}
+
+/// What the palette menu asked the app to do this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaletteAction {
+    #[default]
+    None,
+    Import,
+    Export,
 }
 
 fn action(ui: &mut Ui, icon: Action, enabled: bool) -> egui::Response {

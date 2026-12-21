@@ -1,10 +1,10 @@
 //! Layer compositing, frame editing and document-wide history.
 
 use super::{
-    BlendMode, Cel, Command, EngineError, Frame, FrameCel, LayerInfo, MAX_COMMANDS_PER_BATCH,
-    MAX_DOCUMENT_PIXELS, MAX_FRAMES, MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES, MAX_LAYER_NAME_CHARS,
-    MAX_LAYERS, MAX_RASTER_WORK_PER_BATCH, MAX_TAGS, Point, Project, Rgba, Selection, Tag,
-    Transform,
+    BlendMode, Cel, Command, Effect, EngineError, Frame, FrameCel, LayerInfo,
+    MAX_COMMANDS_PER_BATCH, MAX_DOCUMENT_PIXELS, MAX_FRAMES, MAX_HISTORY_BYTES,
+    MAX_HISTORY_ENTRIES, MAX_LAYER_NAME_CHARS, MAX_LAYERS, MAX_RASTER_WORK_PER_BATCH, MAX_TAGS,
+    Point, Project, Rgba, Selection, Tag, Transform,
     project::{valid_name, validate_duration},
     render_command, render_tiled_command, validate_dimensions,
 };
@@ -29,6 +29,7 @@ impl Layer {
                 visible: true,
                 locked: false,
                 opacity: 255,
+                clipped: false,
             }),
             cel: Arc::new(cel),
             cel_opacity: 255,
@@ -55,6 +56,9 @@ impl Layer {
     }
     pub fn blend_mode(&self) -> BlendMode {
         self.info.blend_mode
+    }
+    pub fn clipped(&self) -> bool {
+        self.info.clipped
     }
     pub fn cel(&self) -> &Cel {
         &self.cel
@@ -131,6 +135,8 @@ pub enum Edit {
     SetOpacity(u8),
     /// Change the layer blend mode.
     SetBlendMode(BlendMode),
+    /// Clip this layer to the alpha of the nearest unclipped layer below it.
+    SetClipped(bool),
     /// Adjust hue (degrees) and saturation (multiplier) of nontransparent
     /// pixels, clipped to any selection.
     AdjustColor {
@@ -180,6 +186,35 @@ pub enum Edit {
         width: u32,
         height: u32,
     },
+    /// Stamp `text` with the built-in 5x7 pixel font, top-left at `at`, scaled
+    /// by `scale`. Newlines start a new line; unsupported characters are skipped.
+    Text {
+        text: String,
+        at: Point,
+        color: Rgba,
+        scale: u32,
+    },
+    /// Select every pixel in the active cel within `tolerance` of the color at
+    /// `at`, whether or not it is connected to the seed.
+    ColorSelect {
+        at: Point,
+        tolerance: u8,
+    },
+    /// Select every canvas pixel the current selection does not cover.
+    InvertSelection,
+    /// Apply a whole-cel image effect to the active cel, clipped to any selection.
+    Effect(Effect),
+    /// Resize the canvas without scaling pixels. Existing artwork keeps its
+    /// position relative to `anchor` (0 = top-left, 1 = center, 2 = bottom-right).
+    ResizeCanvas {
+        width: u32,
+        height: u32,
+        anchor: u8,
+    },
+    /// Scale the whole document by an integer factor with nearest neighbor.
+    ScaleCanvas {
+        factor: u32,
+    },
 }
 
 impl Edit {
@@ -198,6 +233,10 @@ impl Edit {
                 | Self::Paste { .. }
                 | Self::DrawTiled(_)
                 | Self::CopyRegion { .. }
+                | Self::Text { .. }
+                | Self::Effect(_)
+                | Self::ResizeCanvas { .. }
+                | Self::ScaleCanvas { .. }
         )
     }
 }
@@ -244,13 +283,14 @@ impl DocumentState {
             if !layer.visible() || opacity == 0 {
                 continue;
             }
+            let mode = layer.blend_mode();
             for y in 0..height {
                 let sy = sample(y, h, height);
                 for x in 0..width {
                     let point = Point::new(sample(x, w, width), sy);
                     if let Some(pixel) = layer.cel.get(point) {
                         let out = &mut image.pixels[(y * width + x) as usize];
-                        *out = source_over(*out, pixel, opacity);
+                        *out = blend_pixel(*out, pixel, opacity, mode);
                     }
                 }
             }
@@ -443,6 +483,10 @@ impl PreparedBatch {
                     | Edit::Crop { .. }
                     | Edit::Paste { .. }
                     | Edit::SetSelection(_)
+                    | Edit::ColorSelect { .. }
+                    | Edit::InvertSelection
+                    | Edit::ResizeCanvas { .. }
+                    | Edit::ScaleCanvas { .. }
             );
         }
         validate_command_count(count)?;
@@ -646,13 +690,24 @@ impl Editor {
         self.state.composite_frame(index, self.canvas_size())
     }
     /// Select transparent canvas space around a cropped cel without modifying it.
-    pub fn wand(&self, at: Point) -> Result<Selection, EngineError> {
+    pub fn wand(&self, at: Point, tolerance: u8) -> Result<Selection, EngineError> {
         let cel = self.cel();
         let canvas = self.canvas_size();
         if cel.covers_canvas(canvas[0], canvas[1]) {
-            Selection::wand(cel, at)
+            Selection::wand(cel, at, tolerance)
         } else {
-            Selection::wand(&cel.expanded_to_canvas(canvas)?, at)
+            Selection::wand(&cel.expanded_to_canvas(canvas)?, at, tolerance)
+        }
+    }
+    /// Select every pixel in the active cel within `tolerance` of the seed
+    /// color, whether or not it is connected to the seed.
+    pub fn color_select(&self, at: Point, tolerance: u8) -> Result<Selection, EngineError> {
+        let cel = self.cel();
+        let canvas = self.canvas_size();
+        if cel.covers_canvas(canvas[0], canvas[1]) {
+            Selection::color(cel, at, tolerance)
+        } else {
+            Selection::color(&cel.expanded_to_canvas(canvas)?, at, tolerance)
         }
     }
     pub fn cel(&self) -> &Cel {
@@ -1156,6 +1211,7 @@ fn apply_edit(
         Edit::SetLocked(value) => state.update_layer_info(|info| info.locked = *value),
         Edit::SetOpacity(value) => state.update_layer_info(|info| info.opacity = *value),
         Edit::SetBlendMode(mode) => state.update_layer_info(|info| info.blend_mode = *mode),
+        Edit::SetClipped(value) => state.update_layer_info(|info| info.clipped = *value),
         Edit::AdjustColor {
             hue_degrees,
             saturation_multiplier,
@@ -1372,6 +1428,140 @@ fn apply_edit(
             *selection = selection
                 .as_ref()
                 .and_then(|mask| mask.cropped(*origin, *width, *height));
+        }
+        Edit::Text {
+            text,
+            at,
+            color,
+            scale,
+        } => {
+            if text.is_empty() || *scale == 0 || *scale > 64 {
+                return Err(EngineError::InvalidTransform);
+            }
+            let mut cel = layer.cel.expanded_to_canvas(state.canvas)?;
+            let mut cursor_x = at.x;
+            let mut cursor_y = at.y;
+            for ch in text.chars() {
+                if ch == '\n' {
+                    cursor_x = at.x;
+                    cursor_y += super::font::LINE_HEIGHT * *scale as i32;
+                    continue;
+                }
+                if let Some(glyph) = super::font::glyph(ch) {
+                    for (row, bits) in glyph.iter().enumerate().take(super::font::ROWS as usize) {
+                        for column in 0..super::font::COLUMNS {
+                            if bits & (1 << (super::font::COLUMNS - 1 - column)) == 0 {
+                                continue;
+                            }
+                            for sy in 0..*scale as i32 {
+                                for sx in 0..*scale as i32 {
+                                    let x = cursor_x + column * *scale as i32 + sx;
+                                    let y = cursor_y + row as i32 * *scale as i32 + sy;
+                                    if x < 0
+                                        || y < 0
+                                        || x >= canvas_width as i32
+                                        || y >= canvas_height as i32
+                                    {
+                                        continue;
+                                    }
+                                    if let Some(index) = cel.index_of(Point::new(x, y)) {
+                                        cel.pixels[index] = *color;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                cursor_x += super::font::ADVANCE * *scale as i32;
+            }
+            state.replace_active(cel)?;
+        }
+        Edit::ColorSelect { at, tolerance } => {
+            let cel = layer.cel.expanded_to_canvas(state.canvas)?;
+            *selection = Some(Selection::color(&cel, *at, *tolerance)?);
+        }
+        Edit::InvertSelection => {
+            let inverted = selection
+                .as_ref()
+                .and_then(|mask| mask.invert(state.canvas));
+            *selection = inverted;
+        }
+        Edit::Effect(effect) => {
+            work.charge(layer.cel.pixels.len() as u64)?;
+            let cel = super::effects::apply(layer.cel(), *effect, selection.as_ref())?;
+            state.replace_active(cel)?;
+        }
+        Edit::ResizeCanvas {
+            width,
+            height,
+            anchor,
+        } => {
+            if *width == 0 || *height == 0 || *anchor > 2 {
+                return Err(EngineError::InvalidCrop);
+            }
+            let [old_width, old_height] = state.canvas;
+            if [*width, *height] == state.canvas {
+                return Ok(());
+            }
+            let shift = |old: u32, new: u32| -> i32 {
+                let delta = new as i32 - old as i32;
+                match anchor {
+                    0 => 0,
+                    1 => delta / 2,
+                    _ => delta,
+                }
+            };
+            let (dx, dy) = (shift(old_width, *width), shift(old_height, *height));
+            let visits: u64 = state
+                .all_layers()
+                .map(|layer| layer.cel.pixels.len() as u64)
+                .sum();
+            work.charge(visits)?;
+            for frame in &mut state.frames {
+                let layers = Arc::make_mut(&mut frame.layers);
+                for layer in layers.iter_mut() {
+                    let mut cel = (*layer.cel).clone();
+                    cel.translate(Point::new(dx, dy))?;
+                    layer.cel = Arc::new(cel);
+                }
+            }
+            state.canvas = [*width, *height];
+            *selection = selection
+                .as_ref()
+                .and_then(|mask| mask.translated(Point::new(dx, dy)));
+        }
+        Edit::ScaleCanvas { factor } => {
+            if !(2..=16).contains(factor) {
+                return Err(EngineError::InvalidTransform);
+            }
+            let [old_width, old_height] = state.canvas;
+            let new_width =
+                old_width
+                    .checked_mul(*factor)
+                    .ok_or(EngineError::InvalidDimensions {
+                        width: u32::MAX,
+                        height: u32::MAX,
+                    })?;
+            let new_height =
+                old_height
+                    .checked_mul(*factor)
+                    .ok_or(EngineError::InvalidDimensions {
+                        width: u32::MAX,
+                        height: u32::MAX,
+                    })?;
+            let visits: u64 = state
+                .all_layers()
+                .map(|layer| layer.cel.pixels.len() as u64)
+                .sum();
+            work.charge(visits.saturating_mul(u64::from(*factor) * u64::from(*factor)))?;
+            for frame in &mut state.frames {
+                let layers = Arc::make_mut(&mut frame.layers);
+                for layer in layers.iter_mut() {
+                    layer.cel = Arc::new(layer.cel.scaled(*factor)?);
+                }
+            }
+            state.canvas = [new_width, new_height];
+            *selection = selection.as_ref().and_then(|mask| mask.scaled(*factor));
         }
     }
     Ok(())
@@ -1622,10 +1812,92 @@ fn render_tiled_batch(
 fn composite_layers(layers: &[Layer], width: u32, height: u32) -> Cel {
     let mut output =
         Cel::new(width, height, Point::default()).expect("validated canvas dimensions");
+    // Alpha of the nearest unclipped layer below, used as the clip mask for
+    // every clipped layer stacked on top of it.
+    let mut clip: Option<Vec<u8>> = None;
     for layer in layers {
+        if layer.clipped() {
+            if let Some(mask) = &clip {
+                blend_layer_clipped(&mut output, layer, mask);
+            }
+            continue;
+        }
         blend_layer(&mut output, layer);
+        clip = Some(layer_alpha(layer, width, height));
     }
     output
+}
+
+/// Canvas-sized alpha of one layer, zero where the layer has no pixel.
+fn layer_alpha(layer: &Layer, width: u32, height: u32) -> Vec<u8> {
+    if !layer.visible() {
+        return vec![0u8; width as usize * height as usize];
+    }
+    cel_alpha_at(layer.cel(), Point::default(), width, height)
+}
+
+/// Alpha of a cel placed at `origin` in a `width` x `height` mask, zero outside.
+fn cel_alpha_at(cel: &Cel, origin: Point, width: u32, height: u32) -> Vec<u8> {
+    let mut alpha = vec![0u8; width as usize * height as usize];
+    let dx = i64::from(cel.offset.x) - i64::from(origin.x);
+    let dy = i64::from(cel.offset.y) - i64::from(origin.y);
+    let x0 = dx.max(0);
+    let x1 = (dx + i64::from(cel.width)).min(i64::from(width));
+    let y0 = dy.max(0);
+    let y1 = (dy + i64::from(cel.height)).min(i64::from(height));
+    if x1 <= x0 || y1 <= y0 {
+        return alpha;
+    }
+    for y in y0..y1 {
+        let src = (y - dy) as usize * cel.width as usize + (x0 - dx) as usize;
+        let dst = y as usize * width as usize + x0 as usize;
+        for (out, pixel) in alpha[dst..dst + (x1 - x0) as usize]
+            .iter_mut()
+            .zip(&cel.pixels[src..src + (x1 - x0) as usize])
+        {
+            *out = pixel[3];
+        }
+    }
+    alpha
+}
+
+/// Blend a layer whose alpha is multiplied by the clip mask of its base layer.
+fn blend_layer_clipped(output: &mut Cel, layer: &Layer, mask: &[u8]) {
+    let opacity = layer.combined_opacity();
+    if !layer.visible() || opacity == 0 {
+        return;
+    }
+    let mode = layer.blend_mode();
+    let input = layer.cel();
+    let dx = i64::from(input.offset.x) - i64::from(output.offset.x);
+    let dy = i64::from(input.offset.y) - i64::from(output.offset.y);
+    let x0 = dx.max(0);
+    let x1 = (dx + i64::from(input.width)).min(i64::from(output.width));
+    let y0 = dy.max(0);
+    let y1 = (dy + i64::from(input.height)).min(i64::from(output.height));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let len = (x1 - x0) as usize;
+    for y in y0..y1 {
+        let start = (y - dy) as usize * input.width as usize + (x0 - dx) as usize;
+        let dest = y as usize * output.width as usize + x0 as usize;
+        let mask_start = y as usize * output.width as usize + x0 as usize;
+        let row = &mut output.pixels[dest..dest + len];
+        let mask_row = &mask[mask_start..mask_start + len];
+        for ((dst, src), &clip) in row
+            .iter_mut()
+            .zip(&input.pixels[start..start + len])
+            .zip(mask_row)
+        {
+            if clip == 0 {
+                continue;
+            }
+            let mut pixel = *src;
+            pixel[3] = ((u16::from(pixel[3]) * u16::from(clip) + 127) / 255) as u8;
+            *dst = blend_pixel(*dst, pixel, opacity, mode);
+        }
+    }
 }
 
 fn blend_layer(output: &mut Cel, layer: &Layer) {
@@ -1633,6 +1905,7 @@ fn blend_layer(output: &mut Cel, layer: &Layer) {
     if !layer.visible() || opacity == 0 {
         return;
     }
+    let mode = layer.blend_mode();
     let input = layer.cel();
     let dx = i64::from(input.offset.x) - i64::from(output.offset.x);
     let dy = i64::from(input.offset.y) - i64::from(output.offset.y);
@@ -1649,9 +1922,74 @@ fn blend_layer(output: &mut Cel, layer: &Layer) {
         let dest = y as usize * output.width as usize + x0 as usize;
         let row = &mut output.pixels[dest..dest + len];
         for (dst, src) in row.iter_mut().zip(&input.pixels[start..start + len]) {
-            *dst = source_over(*dst, *src, opacity);
+            *dst = blend_pixel(*dst, *src, opacity, mode);
         }
     }
+}
+
+/// One channel of a separable blend function, both inputs and the result in 0..=255.
+fn blend_channel(backdrop: u8, source: u8, mode: BlendMode) -> u32 {
+    let cb = u32::from(backdrop);
+    let cs = u32::from(source);
+    match mode {
+        BlendMode::Normal => cs,
+        BlendMode::Multiply => cb * cs / 255,
+        BlendMode::Screen => 255 - (255 - cb) * (255 - cs) / 255,
+        BlendMode::Overlay => {
+            if cb < 128 {
+                2 * cb * cs / 255
+            } else {
+                255 - 2 * (255 - cb) * (255 - cs) / 255
+            }
+        }
+        BlendMode::Darken => cb.min(cs),
+        BlendMode::Lighten => cb.max(cs),
+        BlendMode::ColorDodge => {
+            if cs == 255 {
+                255
+            } else {
+                (cb * 255 / (255 - cs)).min(255)
+            }
+        }
+        BlendMode::ColorBurn => {
+            if cs == 0 {
+                0
+            } else {
+                255 - ((255 - cb) * 255 / cs).min(255)
+            }
+        }
+        BlendMode::Difference => cb.abs_diff(cs),
+        BlendMode::Exclusion => cb + cs - 2 * cb * cs / 255,
+    }
+}
+
+/// Blend a straight-alpha source over a destination using a layer blend mode.
+/// The source alpha is scaled by `opacity` first. Colours are mixed by the
+/// blend function and the result is then composited source-over, so the output
+/// alpha matches [`source_over`] for every mode.
+pub fn blend_pixel(destination: Rgba, mut source: Rgba, opacity: u8, mode: BlendMode) -> Rgba {
+    source[3] = ((u16::from(source[3]) * u16::from(opacity) + 127) / 255) as u8;
+    let sa = u32::from(source[3]);
+    if sa == 0 {
+        return destination;
+    }
+    if mode == BlendMode::Normal {
+        return source_over(destination, source, 255);
+    }
+    let da = u32::from(destination[3]);
+    let inverse = 255 - sa;
+    let alpha_numerator = sa * 255 + da * inverse;
+    let out_alpha = (alpha_numerator + 127) / 255;
+    let mut output = [0; 4];
+    for channel in 0..3 {
+        let cs = u32::from(source[channel]);
+        let cb = u32::from(destination[channel]);
+        let blended = blend_channel(destination[channel], source[channel], mode);
+        let numerator = sa * (255 - da) * cs + sa * da * blended + inverse * da * cb;
+        output[channel] = ((numerator + alpha_numerator / 2) / alpha_numerator).min(255) as u8;
+    }
+    output[3] = out_alpha as u8;
+    output
 }
 
 /// Straight-alpha source-over compositing, scaling the source alpha by opacity.
@@ -1796,6 +2134,13 @@ fn merge_cels(bottom: &Layer, top: &Layer) -> Result<Cel, EngineError> {
         .ok_or(EngineError::InvalidTransform)?;
     let mut merged = Cel::new(width, height, origin)?;
     blend_layer(&mut merged, bottom);
-    blend_layer(&mut merged, top);
+    if top.clipped() {
+        // The merged layer inherits the bottom layer's alpha as its clip mask.
+        // The mask lives in merged-cel space, which starts at the union origin.
+        let mask = cel_alpha_at(bottom.cel(), origin, width, height);
+        blend_layer_clipped(&mut merged, top, &mask);
+    } else {
+        blend_layer(&mut merged, top);
+    }
     Ok(merged)
 }
