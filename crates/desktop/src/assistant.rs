@@ -1,5 +1,5 @@
-use crate::panels::{ACCENT, MUTED};
 use crate::review::{Decision, Review};
+use crate::theme::palette;
 use eframe::egui::{self, Align, Button, Layout, RichText, ScrollArea, TextEdit, Ui};
 use pixelforge_ai::agents::{AgentConfig, AgentTransport};
 use pixelforge_ai::protocol::{Effort, Protocol};
@@ -300,7 +300,7 @@ impl Assistant {
                 None if self.settings.compatible => "Compatible API",
                 None => "Codex config",
             };
-            ui.colored_label(ACCENT, name);
+            ui.colored_label(palette(ui).accent, name);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if self.configuring { "Done" } else { "Settings" };
                 if ui
@@ -343,7 +343,12 @@ impl Assistant {
                     );
                 }
                 for (label, text) in &self.log {
-                    ui.label(RichText::new(*label).small().color(MUTED).strong());
+                    ui.label(
+                        RichText::new(*label)
+                            .small()
+                            .color(palette(ui).muted)
+                            .strong(),
+                    );
                     ui.add(egui::Label::new(text).wrap().selectable(true));
                     ui.add_space(4.);
                 }

@@ -108,5 +108,6 @@ fn blend_button_rect(output: &egui::FullOutput) -> Rect {
 mod files_tests;
 mod i18n_tests;
 mod panels_tests;
+mod start_tests;
 mod timeline_tests;
 mod tools_tests;

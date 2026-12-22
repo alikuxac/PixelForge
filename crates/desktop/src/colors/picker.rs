@@ -1,4 +1,4 @@
-use crate::panels::ACCENT;
+use crate::theme::palette;
 use eframe::egui::{
     self, Color32, Key, Mesh, Rect, Response, Sense, StrokeKind, Ui, WidgetInfo, color_picker,
     ecolor::{hsv_from_rgb, rgb_from_hsv},
@@ -162,7 +162,7 @@ fn arrows(ui: &Ui, response: &Response, horizontal: bool, vertical: bool) -> [f3
     ui.painter().rect_stroke(
         response.rect.expand(1.5),
         1,
-        (1.5, ACCENT),
+        (1.5, palette(ui).accent),
         StrokeKind::Inside,
     );
     ui.memory_mut(|memory| {

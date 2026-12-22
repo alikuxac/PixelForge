@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn light_and_dark_themes_render_the_editor_at_compact_and_desktop_sizes() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let ctx = egui::Context::default();
+        panels::theme(&ctx);
+        ctx.set_theme(theme);
+        let mut app = PixelForgeApp::new([32, 32]);
+        for size in [[820., 560.], [1280., 840.]] {
+            let output = frame(&mut app, &ctx, size, vec![]);
+            for label in ["Pencil", "COLORS", "LAYERS", "Play"] {
+                let rect = bounds(&output, label);
+                assert!(
+                    Rect::from_min_size(Pos2::ZERO, size.into()).contains_rect(rect),
+                    "{theme:?} {label} at {rect:?} for {size:?}"
+                );
+            }
+            assert_eq!(ctx.style().visuals.dark_mode, theme == egui::Theme::Dark);
+        }
+    }
+}
+
+#[test]
 fn small_window_keeps_toolbars_and_inspector_controls_visible() {
     let ctx = egui::Context::default();
     panels::theme(&ctx);

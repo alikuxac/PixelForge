@@ -1,4 +1,5 @@
-use crate::{PixelForgeApp, panels::ACCENT};
+use crate::PixelForgeApp;
+use crate::theme::palette;
 use eframe::egui::{self, Button, Color32, ScrollArea, Ui};
 use pixelforge_ai::Proposal;
 use pixelforge_engine::PreparedBatch;
@@ -30,7 +31,7 @@ impl Review {
     pub fn ui(&mut self, ui: &mut Ui) -> Decision {
         let batch = &self.proposal.batch;
         ui.horizontal(|ui| {
-            ui.colored_label(ACCENT, "Preview");
+            ui.colored_label(palette(ui).accent, "Preview");
             ui.small(format!(
                 "{} commands · {} layers",
                 self.proposal.command_count,

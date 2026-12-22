@@ -1,7 +1,5 @@
-use crate::{
-    Dialog, PixelForgeApp, TOOLS, icons,
-    panels::{ACCENT, MUTED},
-};
+use crate::theme::palette;
+use crate::{Dialog, PixelForgeApp, TOOLS, icons};
 use eframe::egui::{self, RichText, Ui};
 mod updates;
 pub use updates::Updates;
@@ -21,7 +19,7 @@ pub fn app_name() -> &'static str {
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 fn beta_notice(ui: &mut Ui) {
-    ui.colored_label(ACCENT, BETA_WARNING);
+    ui.colored_label(palette(ui).accent, BETA_WARNING);
     ui.hyperlink_to("Report an issue", format!("{REPOSITORY}/issues"));
 }
 
@@ -61,7 +59,11 @@ impl PixelForgeApp {
                 ui.horizontal(|ui| {
                     icons::logo(ui, 64.);
                     ui.vertical(|ui| {
-                        ui.heading(RichText::new("PixelForge").color(ACCENT).size(23.));
+                        ui.heading(
+                            RichText::new("PixelForge")
+                                .color(palette(ui).accent)
+                                .size(23.),
+                        );
                         let version = if CHANNEL == "stable" {
                             format!("Version {VERSION} · Stable")
                         } else {
@@ -84,7 +86,7 @@ impl PixelForgeApp {
                     }
                 }
                 ui.colored_label(
-                    MUTED,
+                    palette(ui).muted,
                     "Third-party licenses are included with the application.",
                 );
                 ui.horizontal(|ui| {
@@ -111,7 +113,7 @@ impl PixelForgeApp {
                             .show(ui, |ui| {
                                 for (_, name, key) in TOOLS {
                                     ui.label(name);
-                                    ui.colored_label(ACCENT, key.name());
+                                    ui.colored_label(palette(ui).accent, key.name());
                                     ui.end_row();
                                 }
                                 for (name, key) in [
@@ -135,7 +137,7 @@ impl PixelForgeApp {
                                     ("Play / Pause", "Enter"),
                                 ] {
                                     ui.label(name);
-                                    ui.colored_label(ACCENT, shortcut(key));
+                                    ui.colored_label(palette(ui).accent, shortcut(key));
                                     ui.end_row();
                                 }
                             });

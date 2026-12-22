@@ -1,4 +1,5 @@
-use super::{MINT, MUTED, heading};
+use super::heading;
+use crate::theme::palette;
 use crate::{
     PixelForgeApp,
     help::shortcut,
@@ -12,9 +13,9 @@ impl PixelForgeApp {
     pub(super) fn layers_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let center = ui.allocate_space(vec2(18., 18.)).1.center();
-            Icon::Layers.paint(ui, center, 18., MUTED, MINT);
+            Icon::Layers.paint(ui, center, 18., palette(ui).muted, palette(ui).secondary);
             heading(ui, tr("panel.layers"));
-            ui.colored_label(MUTED, self.editor.layers().len().to_string());
+            ui.colored_label(palette(ui).muted, self.editor.layers().len().to_string());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .button(tr("label.add_layer"))

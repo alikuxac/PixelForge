@@ -1,6 +1,7 @@
-use super::{ACCENT, MINT, MUTED, heading};
+use super::heading;
+use crate::theme::palette;
 use crate::{PixelForgeApp, TOOLS, i18n::tr, icons::Icon};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, vec2};
+use eframe::egui::{self, Align2, FontId, Rect, Sense, Ui, vec2};
 
 impl PixelForgeApp {
     pub(super) fn tool_panel(&mut self, ui: &mut Ui, compact: bool) {
@@ -13,9 +14,9 @@ impl PixelForgeApp {
                 ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
             let painter = ui.painter();
             let fg = if left {
-                ACCENT
+                palette(ui).accent
             } else if right {
-                MINT
+                palette(ui).secondary
             } else {
                 ui.visuals().text_color()
             };
@@ -25,7 +26,7 @@ impl PixelForgeApp {
                 } else if left {
                     ui.visuals().selection.bg_fill
                 } else {
-                    Color32::from_rgb(34, 69, 72)
+                    palette(ui).secondary_fill
                 };
                 painter.rect_filled(r, 4, fill);
                 if left || right {
@@ -36,7 +37,7 @@ impl PixelForgeApp {
                     );
                 }
                 if response.has_focus() {
-                    painter.rect_stroke(r, 4, (1., Color32::WHITE), egui::StrokeKind::Inside);
+                    painter.rect_stroke(r, 4, (1.5, palette(ui).accent), egui::StrokeKind::Inside);
                 }
             }
             let key = key.name();
@@ -45,7 +46,11 @@ impl PixelForgeApp {
                 r.left_center() + vec2(18., 0.),
                 if compact { 17. } else { 21. },
                 fg,
-                if left || right { fg } else { MINT },
+                if left || right {
+                    fg
+                } else {
+                    palette(ui).secondary
+                },
             );
             painter.text(
                 r.left_center() + vec2(35., 0.),
@@ -72,7 +77,7 @@ impl PixelForgeApp {
                 Align2::CENTER_CENTER,
                 key,
                 FontId::monospace(11.5),
-                MUTED,
+                palette(ui).muted,
             );
             if response.clicked() {
                 self.tools[0] = tool;

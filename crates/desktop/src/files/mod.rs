@@ -1,6 +1,7 @@
 mod dialog;
 mod io;
 mod menu;
+mod new_canvas;
 mod palette;
 mod session;
 

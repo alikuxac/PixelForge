@@ -57,7 +57,9 @@ impl Translator {
     }
 
     pub fn t(&self, key: &'static str) -> &'static str {
-        for table in [ACTION, DIALOG, EFFECT, LABEL, MENU, MISC, PANEL] {
+        for table in [
+            ACTION, DIALOG, EFFECT, LABEL, MENU, MISC, PANEL, START, THEME,
+        ] {
             if let Some((_, values)) = table.iter().find(|(name, _)| *name == key) {
                 let value = values[self.language as usize];
                 return if value.is_empty() { values[0] } else { value };
@@ -108,6 +110,8 @@ mod extra_label;
 mod extra_menu;
 mod extra_misc;
 mod extra_panel;
+mod extra_start;
+mod extra_theme;
 mod fr;
 mod ja;
 mod ko;
@@ -126,6 +130,8 @@ use extra_label::ENTRIES as LABEL;
 use extra_menu::ENTRIES as MENU;
 use extra_misc::ENTRIES as MISC;
 use extra_panel::ENTRIES as PANEL;
+use extra_start::ENTRIES as START;
+use extra_theme::ENTRIES as THEME;
 use fr::fr;
 use ja::ja;
 use ko::ko;

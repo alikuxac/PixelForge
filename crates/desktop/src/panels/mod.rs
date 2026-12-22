@@ -1,58 +1,20 @@
+use crate::theme::{Palette, palette};
 use crate::{PixelForgeApp, help::shortcut, i18n::tr};
-use eframe::egui::{
-    self, Align, Color32, FontId, Frame, Layout, Margin, RichText, Stroke, Ui, vec2,
-};
-
-pub(super) const ACCENT: Color32 = Color32::from_rgb(255, 189, 104);
-pub(super) const MINT: Color32 = Color32::from_rgb(98, 220, 194);
-pub(super) const PANEL: Color32 = Color32::from_rgb(32, 38, 51);
-pub(super) const MUTED: Color32 = Color32::from_rgb(168, 181, 205);
-pub(super) const EDGE: Color32 = Color32::from_rgb(63, 74, 95);
+use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Ui};
 
 pub fn theme(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = PANEL;
-    visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = Color32::from_rgb(19, 24, 35);
-    visuals.selection.bg_fill = Color32::from_rgb(83, 62, 43);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, EDGE);
-    visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(211, 216, 228);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(48, 57, 75);
-    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(223, 228, 238);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(67, 80, 103);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(85, 70, 55);
-    visuals.widgets.active.bg_stroke = Stroke::new(1., ACCENT);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1., MUTED);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(55, 66, 84);
-    visuals.widgets.inactive.corner_radius = 4.into();
-    visuals.widgets.hovered.expansion = 0.;
-    visuals.widgets.active.expansion = 0.;
-    visuals.hyperlink_color = MINT;
-    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    ctx.set_visuals(visuals);
-    ctx.style_mut(|s| {
-        s.text_styles
-            .insert(egui::TextStyle::Small, FontId::proportional(11.5));
-        s.spacing.item_spacing = vec2(5.0, 5.0);
-        s.spacing.window_margin = Margin::same(14);
-        s.spacing.button_padding = vec2(7.0, 4.0);
-        s.spacing.interact_size.y = 23.0;
-    });
+    crate::theme::configure(ctx);
 }
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .size(11.5)
-            .color(MUTED)
+            .color(palette(ui).muted)
             .strong()
-            .extra_letter_spacing(1.3),
+            .extra_letter_spacing(1.0),
     );
 }
-
-const CHROME: Color32 = Color32::from_rgb(25, 30, 42);
 
 mod bars;
 mod layers;
@@ -61,16 +23,23 @@ mod tools;
 
 impl PixelForgeApp {
     pub fn panels(&mut self, ctx: &egui::Context) {
+        let colors = Palette::for_theme(ctx.theme());
         let bar = Frame::NONE
-            .fill(PANEL)
+            .fill(colors.panel)
             .inner_margin(Margin::symmetric(10, 8));
         egui::TopBottomPanel::top("toolbar")
-            .frame(bar.fill(CHROME).inner_margin(Margin::symmetric(10, 5)))
+            .frame(
+                bar.fill(colors.chrome)
+                    .inner_margin(Margin::symmetric(12, 7)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| self.menu_bar(ui));
             });
         egui::TopBottomPanel::bottom("status")
-            .frame(bar.fill(CHROME).inner_margin(Margin::symmetric(12, 5)))
+            .frame(
+                bar.fill(colors.chrome)
+                    .inner_margin(Margin::symmetric(12, 5)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.monospace(format!("{} × {} px", self.size[0], self.size[1]));
@@ -82,8 +51,8 @@ impl PixelForgeApp {
                             .unwrap_or_else(|| "  —,   —".into()),
                     );
                     ui.separator();
-                    ui.colored_label(ACCENT, format!("L  {}", self.tools[0].name()));
-                    ui.colored_label(MINT, format!("R  {}", self.tools[1].name()));
+                    ui.colored_label(colors.accent, format!("L  {}", self.tools[0].name()));
+                    ui.colored_label(colors.secondary, format!("R  {}", self.tools[1].name()));
                     ui.separator();
                     ui.add_sized(
                         [(ui.available_width() - 96.).max(0.), 20.],
@@ -92,12 +61,12 @@ impl PixelForgeApp {
                     .on_hover_text(&self.status);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.dirty() {
-                            ui.colored_label(ACCENT, tr("status.unsaved"))
+                            ui.colored_label(colors.accent, tr("status.unsaved"))
                                 .on_hover_text(shortcut("Save project  ·  Ctrl+S"));
                         } else if self.files.has_path() {
-                            ui.colored_label(MINT, tr("status.saved"));
+                            ui.colored_label(colors.secondary, tr("status.saved"));
                         } else {
-                            ui.colored_label(MUTED, tr("status.untitled"));
+                            ui.colored_label(colors.muted, tr("status.untitled"));
                         }
                     });
                 });

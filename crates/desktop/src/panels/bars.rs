@@ -1,4 +1,5 @@
-use super::{MUTED, heading};
+use super::heading;
+use crate::theme::palette;
 use crate::{
     PixelForgeApp,
     colors::PaletteAction,
@@ -107,6 +108,16 @@ impl PixelForgeApp {
                     }
                 });
                 ui.menu_button(tr("menu.view"), |ui| {
+                    ui.menu_button(tr("theme.appearance"), |ui| {
+                        let mut mode = self.appearance.mode;
+                        for option in crate::theme::Mode::ALL {
+                            if ui.radio_value(&mut mode, option, option.label()).clicked() {
+                                self.set_appearance(ui.ctx(), option);
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.separator();
                     if ui
                         .add(egui::Button::new(tr("menu.fit_canvas")).shortcut_text("Home"))
                         .clicked()
@@ -207,6 +218,29 @@ impl PixelForgeApp {
             self.history(true);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let dark = ui.visuals().dark_mode;
+            let next_mode = if dark {
+                crate::theme::Mode::Light
+            } else {
+                crate::theme::Mode::Dark
+            };
+            if action(
+                ui,
+                if dark { Icon::Sun } else { Icon::Moon },
+                "",
+                tr(if dark {
+                    "theme.switch_light"
+                } else {
+                    "theme.switch_dark"
+                }),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                self.set_appearance(ui.ctx(), next_mode);
+            }
+            ui.separator();
             #[cfg(feature = "builtin-ai")]
             self.assistant_button(ui);
             #[cfg(not(feature = "builtin-ai"))]
@@ -230,7 +264,7 @@ impl PixelForgeApp {
                 let name = self.files.document_name();
                 ui.add_sized(
                     [ui.available_width().min(280.), 24.],
-                    egui::Label::new(RichText::new(&name).color(MUTED)).truncate(),
+                    egui::Label::new(RichText::new(&name).color(palette(ui).muted)).truncate(),
                 )
                 .on_hover_text(name);
             }

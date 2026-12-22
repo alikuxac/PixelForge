@@ -1,7 +1,7 @@
 use super::{ColorAdjust, CustomKind, Dialog, EffectKind, Output, Replace};
 use crate::PixelForgeApp;
 use crate::i18n::tr;
-use crate::panels::ACCENT;
+use crate::theme::palette;
 use eframe::egui::{self, ViewportCommand};
 use pixelforge_formats as formats;
 
@@ -37,7 +37,7 @@ impl PixelForgeApp {
                 match &mut dialog {
                     Dialog::About | Dialog::Shortcuts | Dialog::Updates => self.help_dialog(ui, &mut dialog),
                     Dialog::Welcome => {
-                        ui.set_width(460.);
+                        ui.set_width(592.);
                         welcome = crate::welcome::ui(self, ui);
                     }
                     Dialog::CloseWarning(message) => {
@@ -60,14 +60,7 @@ impl PixelForgeApp {
                         });
                     }
                     Dialog::New(size) => {
-                        ui.heading(tr("dialog.new.heading"));
-                        ui.horizontal(|ui| {
-                            for (label, value) in ["Width", "Height"].into_iter().zip(size) {
-                                ui.label(label);
-                                ui.add(egui::DragValue::new(value).range(1..=1024).suffix(" px"));
-                            }
-                        });
-                        proceed = ui.button(tr("action.create")).clicked();
+                        proceed = super::new_canvas::ui(ui, size);
                     }
                     Dialog::Sheet(columns) => {
                         ui.heading(tr("dialog.sheet.heading"));
@@ -343,7 +336,8 @@ impl PixelForgeApp {
                                 |ui| {
                                     if ui
                                         .add(
-                                            egui::Button::new(tr("action.save_changes")).fill(ACCENT),
+                                            egui::Button::new(egui::RichText::new(tr("action.save_changes")).color(palette(ui).accent))
+                                                .fill(palette(ui).accent_fill),
                                         )
                                         .clicked()
                                     {
@@ -360,7 +354,7 @@ impl PixelForgeApp {
                     }
                     Dialog::Tags(form) => self.tag_dialog(ui, form),
                 }
-                if !matches!(dialog, Dialog::Confirm(_))
+                if !matches!(dialog, Dialog::Confirm(_) | Dialog::New(_) | Dialog::Welcome)
                     && ui
                         .button(match dialog {
                             Dialog::Notice(..) | Dialog::Tags(_) | Dialog::About | Dialog::Shortcuts | Dialog::Updates | Dialog::Welcome => tr("action.close"),

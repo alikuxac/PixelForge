@@ -400,8 +400,9 @@ impl PixelForgeApp {
     }
 
     pub fn canvas(&mut self, ctx: &egui::Context, blocked: bool) {
+        let colors = crate::theme::Palette::for_theme(ctx.theme());
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(18, 22, 32)))
+            .frame(egui::Frame::NONE.fill(colors.canvas))
             .show(ctx, |ui| {
                 let (viewport, _) =
                     ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -413,21 +414,15 @@ impl PixelForgeApp {
                     for x in 0..(viewport.width() / step).ceil() as usize {
                         let pos = viewport.min + egui::vec2(x as f32 + 0.5, y as f32 + 0.5) * step;
                         if !transform.rect.contains(pos) {
-                            dots.add_colored_rect(
-                                Rect::from_center_size(pos, dot),
-                                Color32::from_rgb(43, 50, 65),
-                            );
+                            dots.add_colored_rect(Rect::from_center_size(pos, dot), colors.dots);
                         }
                     }
                 }
                 if !dots.is_empty() {
                     ui.painter().add(dots);
                 }
-                ui.painter().rect_filled(
-                    transform.rect.expand(5.),
-                    3,
-                    Color32::from_black_alpha(76),
-                );
+                ui.painter()
+                    .rect_filled(transform.rect.expand(5.), 3, colors.edge);
                 let edit = self
                     .gesture
                     .as_ref()
@@ -506,7 +501,7 @@ impl PixelForgeApp {
                     ui.painter().rect_stroke(
                         pixel,
                         0,
-                        egui::Stroke::new(1.0, Color32::WHITE),
+                        egui::Stroke::new(1.0, crate::theme::Palette::for_theme(ctx.theme()).text),
                         egui::StrokeKind::Inside,
                     );
                 }

@@ -1,8 +1,8 @@
+use crate::theme::palette;
 use crate::{
     Dialog, Document, PixelForgeApp,
     i18n::tr,
     icons::{Icon, action},
-    panels::{ACCENT, EDGE, MUTED, PANEL},
 };
 use eframe::egui::{self, Align2, Button, Color32, FontId, Rect, Sense, StrokeKind, Ui, vec2};
 use pixelforge_engine::{
@@ -160,7 +160,7 @@ impl PixelForgeApp {
         egui::TopBottomPanel::bottom("timeline")
             .frame(
                 egui::Frame::NONE
-                    .fill(PANEL)
+                    .fill(crate::theme::Palette::for_theme(ctx.theme()).panel)
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .exact_height(101.)
@@ -261,7 +261,7 @@ impl PixelForgeApp {
                     }
                     if ui.available_width() > 85. {
                         ui.colored_label(
-                            MUTED,
+                            palette(ui).muted,
                             format!("{} / {}", active + 1, self.editor.frame_count()),
                         );
                     }
@@ -370,7 +370,11 @@ impl PixelForgeApp {
                         }
                         let texture = &cached.as_ref().unwrap().1;
                         let selected = index == active;
-                        let fg = if selected { ACCENT } else { Color32::WHITE };
+                        let fg = if selected {
+                            palette(ui).accent
+                        } else {
+                            palette(ui).text
+                        };
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
                                 egui::WidgetType::Button,
@@ -383,20 +387,25 @@ impl PixelForgeApp {
                         let fill = if selected {
                             ui.visuals().selection.bg_fill
                         } else if response.hovered() {
-                            EDGE
+                            palette(ui).edge
                         } else {
                             ui.visuals().extreme_bg_color
                         };
                         painter.rect_filled(rect, 4, fill);
                         if selected {
-                            painter.rect_stroke(rect, 4, (1., ACCENT), StrokeKind::Inside);
+                            painter.rect_stroke(
+                                rect,
+                                4,
+                                (1., palette(ui).accent),
+                                StrokeKind::Inside,
+                            );
                         }
                         let size = texture.size_vec2();
                         let preview = Rect::from_center_size(
                             rect.left_center() + vec2(23., 0.),
                             size * (36. / size.max_elem()),
                         );
-                        painter.rect_filled(preview, 0, Color32::from_rgb(60, 67, 82));
+                        painter.rect_filled(preview, 2, palette(ui).hover);
                         painter.image(
                             texture.id(),
                             preview,
@@ -421,7 +430,7 @@ impl PixelForgeApp {
                             Align2::LEFT_TOP,
                             timing,
                             FontId::proportional(10.5),
-                            MUTED,
+                            palette(ui).muted,
                         );
                         let mut tip = format!("Frame {} · {ms} ms", index + 1);
                         for (i, tag) in cur
@@ -432,9 +441,9 @@ impl PixelForgeApp {
                             .filter(|(_, t)| (t.from..=t.to).contains(&index))
                         {
                             let color = if cur.timeline.loop_tag == Some(i) {
-                                ACCENT
+                                palette(ui).accent
                             } else {
-                                Color32::from_rgb(245, 174, 107)
+                                palette(ui).secondary
                             };
                             painter.hline(
                                 rect.x_range().shrink(4.),

@@ -14,6 +14,7 @@ mod sharing;
 mod smoke;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod timeline;
 mod tools;
 mod viewport;
@@ -60,6 +61,7 @@ struct PixelForgeApp {
     documents: Vec<Document>,
     active: usize,
     translator: Translator,
+    appearance: theme::Appearance,
     tools: [Tool; 2],
     mirror: [bool; 2],
     clipboard: Option<Clipboard>,
@@ -393,6 +395,7 @@ impl PixelForgeApp {
             updates: help::Updates::default(),
             recent: welcome::Recent::default(),
             translator: Translator::new(Language::default()),
+            appearance: theme::Appearance::default(),
             hide_panels: false,
             show_tools: true,
             show_colors: true,
@@ -559,7 +562,7 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_icon(icons::app_icon())
-            .with_inner_size([1160.0, 780.0])
+            .with_inner_size([1280.0, 840.0])
             .with_min_inner_size([820.0, 560.0]),
         ..Default::default()
     };
@@ -570,6 +573,8 @@ fn main() -> eframe::Result<()> {
             panels::theme(&cc.egui_ctx);
             fonts::apply(&cc.egui_ctx, i18n::language());
             let mut app = PixelForgeApp::new([32, 32]);
+            app.appearance = theme::Appearance::load();
+            app.appearance.apply(&cc.egui_ctx);
             app.updates.load_preferences();
             app.enable_recovery(recovery::directory());
             app.welcome_on_start();

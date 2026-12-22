@@ -1,7 +1,5 @@
-use crate::{
-    Tool,
-    panels::{ACCENT, MUTED},
-};
+use crate::Tool;
+use crate::theme::palette;
 use eframe::egui::{
     self, Align2, Color32, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Ui, Vec2, vec2,
 };
@@ -64,6 +62,8 @@ pub enum Icon {
     RotateLeft,
     RotateRight,
     Tile,
+    Sun,
+    Moon,
 }
 
 impl Icon {
@@ -106,6 +106,37 @@ impl Icon {
         use crate::Tool as T;
         use Icon::*;
         match self {
+            Self::Sun => {
+                painter.circle_stroke(center, 3.5 * scale, stroke);
+                for (a, b) in [
+                    ((10, 1), (10, 3)),
+                    ((10, 17), (10, 19)),
+                    ((1, 10), (3, 10)),
+                    ((17, 10), (19, 10)),
+                    ((4, 4), (5, 5)),
+                    ((15, 15), (16, 16)),
+                    ((4, 16), (5, 15)),
+                    ((15, 5), (16, 4)),
+                ] {
+                    line(&[a, b]);
+                }
+            }
+            Self::Moon => {
+                line(&[
+                    (13, 2),
+                    (8, 3),
+                    (4, 6),
+                    (3, 11),
+                    (5, 16),
+                    (10, 18),
+                    (15, 16),
+                    (18, 12),
+                    (13, 13),
+                    (9, 10),
+                    (9, 6),
+                    (13, 2),
+                ]);
+            }
             Tool(T::Pencil) => {
                 fill(&[(5, 12), (13, 4), (16, 7), (8, 15)]);
                 line(&[(2, 18), (4, 12), (14, 2), (18, 6), (8, 16), (2, 18)]);
@@ -407,9 +438,9 @@ pub fn action(
             .selected(selected),
     );
     let fg = if !response.enabled() {
-        MUTED.gamma_multiply(0.65)
+        palette(ui).muted.gamma_multiply(0.65)
     } else if selected {
-        ACCENT
+        palette(ui).accent
     } else {
         ui.style().interact(&response).fg_stroke.color
     };
@@ -419,7 +450,13 @@ pub fn action(
     } else {
         rect.left_center() + vec2(13., 0.)
     };
-    icon.paint(ui, center, 16., fg, if selected { ACCENT } else { fg });
+    icon.paint(
+        ui,
+        center,
+        16.,
+        fg,
+        if selected { palette(ui).accent } else { fg },
+    );
     if !label.is_empty() {
         ui.painter().text(
             rect.left_center() + vec2(24., 0.),

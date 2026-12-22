@@ -1,5 +1,5 @@
 use super::{BUILD_COMMIT, CHANNEL, REPOSITORY, VERSION, beta_notice};
-use crate::panels::{ACCENT, MINT};
+use crate::theme::palette;
 use eframe::egui::{self, Ui};
 use semver::Version;
 use serde_json::Value;
@@ -463,14 +463,14 @@ impl Updates {
                 Channel::Beta => "Latest successful build from development.",
             });
             if self.channel == Channel::Beta || Channel::installed() == Channel::Beta { beta_notice(ui); }
-            if let Some(error) = &self.preference_error { ui.colored_label(ACCENT, error); }
+            if let Some(error) = &self.preference_error { ui.colored_label(palette(ui).accent, error); }
             ui.separator();
             let label = ui.label("GitHub repository for this session");
             if ui.add(egui::TextEdit::singleline(&mut self.repo).desired_width(f32::INFINITY)
                 .hint_text(PLACEHOLDER).char_limit(201)).labelled_by(label.id).changed()
             { self.reset_check(); }
             if !valid_repo(&self.repo) {
-                ui.colored_label(ACCENT, if self.repo.is_empty() { "Update source is not configured." }
+                ui.colored_label(palette(ui).accent, if self.repo.is_empty() { "Update source is not configured." }
                     else { "Enter a valid GitHub owner/repository." });
             }
             if self.pending.is_some() {
@@ -502,7 +502,7 @@ impl Updates {
             if let Some(result) = &self.result {
                 match result {
                     Ok(release) => {
-                        ui.colored_label(MINT, release.status(self.channel, Channel::installed(),
+                        ui.colored_label(palette(ui).secondary, release.status(self.channel, Channel::installed(),
                             &Version::parse(VERSION).expect("Cargo semantic version"), BUILD_COMMIT));
                         if let Some(platform) = platform(std::env::consts::OS, std::env::consts::ARCH) {
                             let extension = if cfg!(windows) { "msi" } else { "pkg" };

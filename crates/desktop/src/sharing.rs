@@ -1,3 +1,4 @@
+use crate::theme::palette;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -6,7 +7,6 @@ mod tray;
 
 use crate::{
     PixelForgeApp,
-    panels::ACCENT,
     review::{Decision, Review},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -281,10 +281,10 @@ impl Sharing {
     pub fn button(&mut self, ui: &mut Ui) -> bool {
         let label = match &self.session {
             None => RichText::new("MCP"),
-            Some(s) if s.document.pending.is_some() => {
-                RichText::new("MCP review").strong().color(ACCENT)
-            }
-            Some(_) => RichText::new("MCP on").color(ACCENT),
+            Some(s) if s.document.pending.is_some() => RichText::new("MCP review")
+                .strong()
+                .color(palette(ui).accent),
+            Some(_) => RichText::new("MCP on").color(palette(ui).accent),
         };
         ui.toggle_value(&mut self.open, label)
             .on_hover_text("Share this document with local MCP clients or review proposed edits")
@@ -477,7 +477,7 @@ impl PixelForgeApp {
                 ui.strong(format!("External proposal · {}", &id[..8]));
                 ui.push_id(id.as_str(), |ui| decision = review.ui(ui));
             } else {
-                ui.colored_label(ACCENT, "Sharing this document");
+                ui.colored_label(palette(ui).accent, "Sharing this document");
                 if let Some(endpoint) = session.server.http_endpoint() {
                     ui.label("Streamable HTTP");
                     ui.add(egui::Label::new(RichText::new(&endpoint.url).monospace().small()).wrap().selectable(true));

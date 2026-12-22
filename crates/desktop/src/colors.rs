@@ -1,6 +1,6 @@
+use crate::theme::palette;
 mod picker;
 
-use crate::panels::{ACCENT, MINT, MUTED, PANEL};
 use eframe::egui::{
     self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
     WidgetType, color_picker, vec2,
@@ -8,7 +8,6 @@ use eframe::egui::{
 use picker::Picker;
 use pixelforge_engine::Rgba;
 
-const SLOT_ACCENTS: [Color32; 2] = [ACCENT, MINT];
 const PALETTE: [Rgba; 24] = [
     [251, 216, 176, 255],
     [255, 184, 102, 255],
@@ -208,9 +207,9 @@ impl Colors {
         painter.rect_filled(rect, 3, visuals.weak_bg_fill);
         if active || response.has_focus() {
             let color = if response.has_focus() {
-                Color32::WHITE
+                palette(ui).text
             } else {
-                SLOT_ACCENTS[slot]
+                [palette(ui).accent, palette(ui).secondary][slot]
             };
             painter.rect_stroke(rect, 3, (1.5, color), StrokeKind::Inside);
         }
@@ -223,7 +222,7 @@ impl Colors {
             name,
             FontId::proportional(12.0),
             if active {
-                SLOT_ACCENTS[slot]
+                [palette(ui).accent, palette(ui).secondary][slot]
             } else {
                 visuals.text_color()
             },
@@ -234,7 +233,7 @@ impl Colors {
     }
 
     fn inputs(&mut self, ui: &mut Ui, slot: usize) {
-        let label = ui.label(RichText::new("Hex").color(MUTED));
+        let label = ui.label(RichText::new("Hex").color(palette(ui).muted));
         let response = ui
             .add(
                 egui::TextEdit::singleline(&mut self.hex[slot])
@@ -262,7 +261,7 @@ impl Colors {
             );
         }
         response.on_hover_text("Hex RGB or RGBA, with an optional #");
-        let label = ui.label(RichText::new("Alpha").color(MUTED));
+        let label = ui.label(RichText::new("Alpha").color(palette(ui).muted));
         let value = &mut self.slots[slot][3];
         if ui
             .add_sized(
@@ -364,20 +363,24 @@ impl Colors {
                 rect.center(),
                 vec2(6.0 * selected.len() as f32 + 6.0, 13.0),
             );
-            painter.rect_filled(badge, 2, PANEL);
+            painter.rect_filled(badge, 2, palette(ui).panel);
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 selected,
                 FontId::monospace(10.5),
-                if selected == "R" { MINT } else { ACCENT },
+                if selected == "R" {
+                    palette(ui).secondary
+                } else {
+                    palette(ui).accent
+                },
             );
         }
         if response.hovered() || response.has_focus() {
             painter.rect_stroke(
                 rect.expand(1.0),
                 1,
-                (1.5, Color32::WHITE),
+                (1.5, palette(ui).text),
                 StrokeKind::Inside,
             );
         }
@@ -432,7 +435,7 @@ fn action(ui: &mut Ui, icon: Action, enabled: bool) -> egui::Response {
     let color = if enabled {
         ui.style().interact(&response).text_color()
     } else {
-        MUTED.gamma_multiply(0.5)
+        palette(ui).muted.gamma_multiply(0.5)
     };
     let stroke = Stroke::new(1.6, color);
     let line = |a: Vec2, b: Vec2| ui.painter().line_segment([center + a, center + b], stroke);
