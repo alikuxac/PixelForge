@@ -132,7 +132,7 @@ try {
             cargo fetch --locked --target $target
             if ($LASTEXITCODE) { throw 'Could not fetch locked dependencies.' }
         }
-        cargo build --workspace --bins --no-default-features --release --locked --offline --target $target --target-dir $build
+    cargo build --workspace --bins --no-default-features --features builtin-ai --release --locked --offline --target $target --target-dir $build
         if ($LASTEXITCODE) { throw "Windows $arch release build failed." }
         foreach ($binary in 'pixelforge.exe','pixelforge-mcp.exe') {
             Copy-Item -LiteralPath (Join-Path $build "$target/release/$binary") -Destination $portable

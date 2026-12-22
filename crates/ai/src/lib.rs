@@ -2,16 +2,24 @@ use anyhow::{Result, ensure};
 use pixelforge_engine::{EditSnapshot, PreparedBatch};
 
 #[cfg(feature = "providers")]
+pub mod agents;
+#[cfg(feature = "providers")]
 pub mod codex;
 mod commands;
 #[cfg(feature = "providers")]
-pub mod compatible;
-#[cfg(feature = "providers")]
 pub mod credentials;
+#[cfg(feature = "providers")]
+pub mod history;
 #[cfg(feature = "providers")]
 pub mod profiles;
 #[cfg(feature = "providers")]
+pub mod protocol;
+#[cfg(feature = "providers")]
+pub mod providers;
+#[cfg(feature = "providers")]
 mod request;
+#[cfg(feature = "providers")]
+pub mod store;
 #[cfg(test)]
 mod tests;
 

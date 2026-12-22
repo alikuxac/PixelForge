@@ -304,7 +304,15 @@ impl PixelForgeApp {
             if !tray.restore_requested() && !ctx.input(|i| i.viewport().close_requested()) {
                 self.poll_mcp(ctx);
                 #[cfg(feature = "builtin-ai")]
-                self.assistant.poll(&self.editor);
+                {
+                    let Self {
+                        assistant,
+                        documents,
+                        active,
+                        ..
+                    } = self;
+                    assistant.poll(&documents[*active].editor);
+                }
                 self.poll_recovery(ctx, std::time::Instant::now());
                 if self.sharing.session.is_some() && self.dialog.is_none() {
                     return true;

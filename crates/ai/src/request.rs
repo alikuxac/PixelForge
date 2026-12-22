@@ -1,17 +1,30 @@
-use crate::{Proposal, codex, compatible, credentials, edit_schema};
+use crate::protocol::{Effort, Protocol, Turn};
+use crate::providers::{self, Conversation, Endpoint};
+use crate::{Proposal, agents, codex, credentials, edit_schema};
 use anyhow::{Result, ensure};
 use pixelforge_engine::{EditSnapshot, Editor, Point, Rgba};
 use serde_json::{Value, json};
 
 pub const MAX_PROMPT_CHARS: usize = 4096;
 
+#[derive(Debug)]
 pub enum Provider {
-    Codex,
-    Compatible { base_url: String, model: String },
+    Codex {
+        effort: Effort,
+    },
+    Api {
+        base_url: String,
+        protocol: Protocol,
+        model: String,
+        effort: Effort,
+    },
+    Agent(agents::AgentConfig),
 }
 
 pub struct Request {
     pub(crate) prompt: String,
+    input: String,
+    history: Vec<Turn>,
     snapshot: EditSnapshot,
 }
 
@@ -32,21 +45,46 @@ impl Request {
         if let Some(palette) = shared_palette {
             input["artwork"] = artwork(editor, palette);
         }
+        let input = input.to_string();
         Ok(Self {
             prompt: format!("{INSTRUCTIONS}\n{input}"),
+            input,
+            history: Vec::new(),
             snapshot: editor.snapshot(),
         })
+    }
+
+    pub fn with_history(mut self, history: Vec<Turn>) -> Self {
+        self.history = history;
+        self
     }
 
     pub async fn generate(self, provider: Provider) -> Result<Proposal> {
         let schema = edit_schema();
         let text = match provider {
-            Provider::Codex => codex::generate(&self.prompt, &schema).await?,
-            Provider::Compatible { base_url, model } => {
+            Provider::Codex { effort } => codex::generate(&self.prompt, &schema, effort).await?,
+            Provider::Api {
+                base_url,
+                protocol,
+                model,
+                effort,
+            } => {
                 let key = credentials::load(&base_url)?;
-                compatible::generate(&base_url, &model, key.as_deref(), &self.prompt, &schema)
-                    .await?
+                let endpoint = Endpoint {
+                    base_url: &base_url,
+                    protocol,
+                    model: &model,
+                    effort,
+                    api_key: key.as_deref(),
+                };
+                let conversation = Conversation {
+                    system: INSTRUCTIONS,
+                    history: &self.history,
+                    prompt: &self.input,
+                };
+                providers::generate(&endpoint, &conversation, &schema).await?
             }
+            Provider::Agent(config) => agents::generate(&config, &self.prompt, &schema).await?,
         };
         self.preview(&text)
     }

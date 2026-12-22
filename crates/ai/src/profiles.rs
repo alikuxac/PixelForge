@@ -2,6 +2,7 @@ mod extract;
 #[cfg(test)]
 mod tests;
 
+use crate::agents::AgentConfig;
 use anyhow::{Result, anyhow, ensure};
 use serde_json::Value;
 use std::{
@@ -29,8 +30,21 @@ pub struct Profile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     ChatCompletions,
+    Responses,
+    AnthropicMessages,
     CodexCli,
     Unsupported(&'static str),
+}
+
+impl Kind {
+    pub fn protocol(self) -> Option<crate::protocol::Protocol> {
+        match self {
+            Self::ChatCompletions => Some(crate::protocol::Protocol::ChatCompletions),
+            Self::Responses => Some(crate::protocol::Protocol::Responses),
+            Self::AnthropicMessages => Some(crate::protocol::Protocol::AnthropicMessages),
+            Self::CodexCli | Self::Unsupported(_) => None,
+        }
+    }
 }
 
 pub fn discover() -> Vec<Source> {
@@ -43,6 +57,15 @@ pub fn discover() -> Vec<Source> {
             .filter(|p| p.is_absolute())
     };
     sources(&home, directory("XDG_CONFIG_HOME"), directory("CODEX_HOME"))
+}
+
+/// Discover known agent executables available on `PATH`.
+///
+/// This is kept separate from settings-file discovery so callers can present
+/// executable candidates without treating them as provider configuration
+/// files. No credentials, prompts or arbitrary configuration are read.
+pub fn discover_agents() -> Vec<AgentConfig> {
+    crate::agents::discover()
 }
 
 fn sources(home: &Path, xdg: Option<PathBuf>, codex: Option<PathBuf>) -> Vec<Source> {

@@ -1,9 +1,11 @@
 use super::*;
 use crate::{
+    PixelForgeApp,
     files::Replace,
     panels,
     tests::{bounds, click, frame},
 };
+use pixelforge_ai::Provider;
 use pixelforge_ai::profiles::{Kind, Profile, Source};
 use pixelforge_engine::{Edit, Point};
 use std::time::{Duration, Instant};
@@ -21,6 +23,16 @@ fn click_text(app: &mut PixelForgeApp, ctx: &egui::Context, size: [f32; 2], labe
     click(app, ctx, size, button.center());
 }
 
+fn poll(app: &mut PixelForgeApp) {
+    let PixelForgeApp {
+        assistant,
+        documents,
+        active,
+        ..
+    } = app;
+    assistant.poll(&documents[*active].editor);
+}
+
 fn deliver(app: &mut PixelForgeApp, ctx: &egui::Context) {
     let request = Request::new(&app.editor, "two frames", None).unwrap();
     app.assistant.prompt = "two frames".into();
@@ -31,7 +43,7 @@ fn deliver(app: &mut PixelForgeApp, ctx: &egui::Context) {
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.assistant.pending.is_some() {
-        app.assistant.poll(&app.editor);
+        poll(app);
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
@@ -90,17 +102,17 @@ fn codex_config_is_the_default_and_ignores_manual_api_settings() {
     press(&mut app, "Enabled");
     assert!(matches!(
         app.assistant.settings.provider(),
-        Ok(Provider::Codex)
+        Ok(Provider::Codex { .. })
     ));
     press(&mut app, "Settings");
-    press(&mut app, "OpenAI-compatible API");
+    press(&mut app, "Bring your own API key");
     app.assistant.settings.base_url.clear();
     app.assistant.settings.key_input = "test-key".into();
     press(&mut app, "Codex CLI · config.toml");
     assert!(app.assistant.settings.key_input.is_empty());
     assert!(matches!(
         app.assistant.settings.provider(),
-        Ok(Provider::Codex)
+        Ok(Provider::Codex { .. })
     ));
     press(&mut app, "Done");
     assert!(app.assistant.runtime.is_none());
@@ -115,7 +127,7 @@ fn long_prompt_and_settings_fit_the_compact_window() {
     press(&mut app, "AI");
     press(&mut app, "Enabled");
     press(&mut app, "Settings");
-    press(&mut app, "OpenAI-compatible API");
+    press(&mut app, "Bring your own API key");
     assert!(app.assistant.settings.compatible);
     app.assistant.settings.key_input = "test-key".into();
     press(&mut app, "Done");
@@ -130,7 +142,17 @@ fn long_prompt_and_settings_fit_the_compact_window() {
 fn stale_disabled_and_replaced_documents_discard_jobs_and_consent() {
     let ctx = egui::Context::default();
     let mut app = PixelForgeApp::new([8, 8]);
-    assert!(app.assistant.start(&ctx, &app.editor, &app.colors).is_err());
+    let started = {
+        let PixelForgeApp {
+            assistant,
+            documents,
+            active,
+            ..
+        } = &mut app;
+        let document = &documents[*active];
+        assistant.start(&ctx, &document.editor, &document.colors)
+    };
+    assert!(started.is_err());
     assert!(app.assistant.runtime.is_none());
     app.assistant.enabled = true;
     app.assistant.open = true;
@@ -138,13 +160,13 @@ fn stale_disabled_and_replaced_documents_discard_jobs_and_consent() {
         .launch(&ctx, app.editor.edit_target(), std::future::pending())
         .unwrap();
     app.apply(Edit::AddLayer);
-    app.assistant.poll(&app.editor);
+    poll(&mut app);
     assert!(app.assistant.pending.is_none());
     assert_eq!(app.assistant.log.back().unwrap().0, "Outdated");
     app.history(false);
     deliver(&mut app, &ctx);
     app.select_all();
-    app.assistant.poll(&app.editor);
+    poll(&mut app);
     assert!(app.assistant.review.is_none());
     assert!(!app.dirty() && app.editor.can_redo());
     app.assistant.settings.model = "local".into();
@@ -192,7 +214,7 @@ fn inspect_and_apply_settings_are_separate_offline_actions() {
     ));
     press(&mut app, "Use profile");
     assert!(
-        matches!(app.assistant.settings.provider(), Ok(Provider::Compatible { base_url, model })
+        matches!(app.assistant.settings.provider(), Ok(Provider::Api { base_url, model, .. })
         if base_url == "http://localhost:1234/v1" && model == "tiny")
     );
     assert!(app.assistant.settings.key_input.is_empty());
@@ -223,7 +245,7 @@ fn an_unsupported_profile_cannot_change_the_provider_and_codex_uses_defaults() {
     assert_eq!(settings.model, "local");
     profile.kind = Kind::CodexCli;
     settings.apply_profile(profile);
-    assert!(matches!(settings.provider(), Ok(Provider::Codex)));
+    assert!(matches!(settings.provider(), Ok(Provider::Codex { .. })));
     assert!(settings.key_input.is_empty() && settings.models.is_empty());
 }
 
@@ -241,8 +263,8 @@ fn model_fetches_preserve_manual_input_and_never_create_an_edit() {
             Some(Job::start(&mut assistant.runtime, &ctx, std::future::ready(answer)).unwrap());
         assistant.settings.model = "manual-id".into();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while assistant.settings.listing.is_some() {
-            assistant.poll(&app.editor);
+        while app.assistant.settings.listing.is_some() {
+            poll(app);
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
@@ -324,6 +346,30 @@ fn long_import_preview_keeps_apply_visible_in_the_compact_window() {
     };
     click_text(&mut app, &ctx, [820., 560.], "Use profile");
     assert_eq!(app.assistant.settings.base_url, profile.base_url);
+    assert!(app.assistant.runtime.is_none());
+}
+
+#[test]
+fn protocol_picker_shows_full_labels_and_switches_protocol() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    let mut app = PixelForgeApp::new([8, 8]);
+    app.assistant.open = true;
+    app.assistant.enabled = true;
+    app.assistant.configuring = true;
+    app.assistant.settings.compatible = true;
+    app.assistant.settings.protocol = Protocol::AnthropicMessages;
+    let size = [820., 560.];
+    let output = frame(&mut app, &ctx, size, vec![]);
+    let label = bounds(&output, "Anthropic Messages");
+    assert!(
+        label.left() >= size[0] - 246. && label.right() <= size[0],
+        "protocol label clipped at {label:?}"
+    );
+    let press = |app: &mut PixelForgeApp, label| click_text(app, &ctx, size, label);
+    press(&mut app, "Anthropic Messages");
+    press(&mut app, "Responses");
+    assert_eq!(app.assistant.settings.protocol, Protocol::Responses);
     assert!(app.assistant.runtime.is_none());
 }
 

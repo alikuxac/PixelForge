@@ -121,7 +121,9 @@ impl Import {
                         );
                         "Use Codex CLI"
                     }
-                    Kind::ChatCompletions => "Use profile",
+                    Kind::ChatCompletions | Kind::Responses | Kind::AnthropicMessages => {
+                        "Use profile"
+                    }
                     Kind::Unsupported(reason) => {
                         ui.small(reason);
                         "Use profile"
@@ -149,9 +151,17 @@ impl Settings {
     pub(super) fn apply_profile(&mut self, profile: Profile) {
         match profile.kind {
             Kind::Unsupported(_) => return,
-            Kind::CodexCli => self.compatible = false,
-            Kind::ChatCompletions => {
+            Kind::CodexCli => {
+                self.compatible = false;
+                self.agent_transport = None;
+            }
+            Kind::ChatCompletions | Kind::Responses | Kind::AnthropicMessages => {
                 self.compatible = true;
+                self.agent_transport = None;
+                self.protocol = profile
+                    .kind
+                    .protocol()
+                    .expect("classified protocol for an API profile");
                 self.base_url = profile.base_url;
                 self.model = profile.model;
             }

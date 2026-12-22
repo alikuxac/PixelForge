@@ -1,11 +1,11 @@
 use super::{Kind, Profile};
-use crate::compatible::normalize_base_url;
+use crate::providers::normalize_base_url;
 use serde_json::Value;
 use std::collections::HashSet;
 
 const MAX_PROFILES: usize = 128;
-const NATIVE: &str = "This uses a native API. Choose an OpenAI Chat Completions endpoint.";
-const NO_URL: &str = "This provider needs an explicit Chat Completions base URL.";
+const NATIVE: &str = "This provider uses an API PixelForge cannot call directly.";
+const NO_URL: &str = "This provider needs an explicit API base URL.";
 
 fn field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
     names
@@ -46,7 +46,7 @@ fn valid_id(id: &str) -> bool {
         && !id.starts_with("sk-")
 }
 
-fn base_url(raw: &str) -> Option<String> {
+fn base_url(raw: &str) -> Option<(String, Option<Kind>)> {
     if raw.len() > 2048
         || raw.contains(['$', '{', '}', '%', '@', '!', '\\'])
         || raw.chars().any(char::is_whitespace)
@@ -55,11 +55,16 @@ fn base_url(raw: &str) -> Option<String> {
         return None;
     }
     let url = normalize_base_url(raw).ok()?;
-    Some(
-        url.strip_suffix("/chat/completions")
-            .unwrap_or(&url)
-            .to_owned(),
-    )
+    for (suffix, kind) in [
+        ("/chat/completions", Kind::ChatCompletions),
+        ("/responses", Kind::Responses),
+        ("/messages", Kind::AnthropicMessages),
+    ] {
+        if let Some(root) = url.strip_suffix(suffix) {
+            return Some((root.to_owned(), Some(kind)));
+        }
+    }
+    Some((url, None))
 }
 
 fn default_endpoint(id: &str) -> Option<&'static str> {
@@ -70,11 +75,12 @@ fn default_endpoint(id: &str) -> Option<&'static str> {
         "ollama" => Some("http://127.0.0.1:11434/v1"),
         "lmstudio" => Some("http://127.0.0.1:1234/v1"),
         "vllm" => Some("http://127.0.0.1:8000/v1"),
+        "anthropic" | "claude" => Some("https://api.anthropic.com/v1"),
         _ => None,
     }
 }
 
-fn chat_api(id: &str, api: Option<&str>) -> bool {
+fn classify(id: &str, api: Option<&str>) -> Kind {
     match api {
         Some(
             "openai-completions"
@@ -86,21 +92,28 @@ fn chat_api(id: &str, api: Option<&str>) -> bool {
             | "@opencode/ai/providers/openai-compatible"
             | "@opencode/ai/providers/openai/chat"
             | "@opencode/ai/providers/openrouter",
-        ) => true,
-        Some(_) => false,
-        None => !matches!(
-            id,
-            "anthropic"
-                | "claude"
-                | "gemini"
-                | "google"
-                | "google-vertex"
-                | "azure"
-                | "bedrock"
-                | "amazon-bedrock"
-                | "github-copilot"
-                | "openai-responses"
-        ),
+        ) => Kind::ChatCompletions,
+        Some(
+            "openai-responses"
+            | "responses"
+            | "@ai-sdk/openai"
+            | "@opencode/ai/providers/openai/responses",
+        ) => Kind::Responses,
+        Some(
+            "anthropic-messages"
+            | "anthropic"
+            | "messages"
+            | "@ai-sdk/anthropic"
+            | "@opencode/ai/providers/anthropic",
+        ) => Kind::AnthropicMessages,
+        Some(_) => Kind::Unsupported(NATIVE),
+        None => match id {
+            "anthropic" | "claude" => Kind::AnthropicMessages,
+            "openai-responses" => Kind::Responses,
+            "gemini" | "google" | "google-vertex" | "azure" | "bedrock" | "amazon-bedrock"
+            | "github-copilot" => Kind::Unsupported(NATIVE),
+            _ => Kind::ChatCompletions,
+        },
     }
 }
 
@@ -117,7 +130,14 @@ impl Profiles {
         }
         let base_url = match raw {
             Some(raw) => match base_url(raw) {
-                Some(url) => url,
+                Some((url, hint)) => {
+                    if kind == Kind::ChatCompletions
+                        && let Some(hint) = hint
+                    {
+                        kind = hint;
+                    }
+                    url
+                }
                 None => return,
             },
             None => {
@@ -127,12 +147,7 @@ impl Profiles {
                 String::new()
             }
         };
-        if kind == Kind::ChatCompletions
-            && (base_url.ends_with("/responses") || base_url.ends_with("/messages"))
-        {
-            kind = Kind::Unsupported(NATIVE);
-        }
-        if model.is_none() && kind != Kind::ChatCompletions {
+        if model.is_none() && kind.protocol().is_none() {
             return;
         }
         let p = Profile {
@@ -167,10 +182,10 @@ impl Profiles {
         let native_ollama = canonical == "ollama"
             && api.is_none()
             && !url.is_some_and(|url| url.trim_end_matches('/').ends_with("/v1"));
-        let kind = if !native_ollama && chat_api(&canonical.to_ascii_lowercase(), api) {
-            Kind::ChatCompletions
-        } else {
+        let kind = if native_ollama {
             Kind::Unsupported(NATIVE)
+        } else {
+            classify(&canonical.to_ascii_lowercase(), api)
         };
         self.add(id, model, url, kind);
     }
@@ -269,17 +284,24 @@ pub(super) fn profiles(root: &Value, name: &str, directory: &str) -> Vec<Profile
         return result.0;
     }
     if matches!(directory, ".claude" | ".gemini") && name == "settings.json" {
-        let (id, model) = if directory == ".claude" {
-            ("anthropic", &root["model"])
+        if directory == ".claude" {
+            let url = root["env"]["ANTHROPIC_BASE_URL"]
+                .as_str()
+                .or(Some("https://api.anthropic.com/v1"));
+            result.add(
+                "anthropic",
+                Some(root["model"].as_str().unwrap_or("default")),
+                url,
+                Kind::AnthropicMessages,
+            );
         } else {
-            ("gemini", &root["model"]["name"])
-        };
-        result.add(
-            id,
-            Some(model.as_str().unwrap_or("default")),
-            None,
-            Kind::Unsupported(NATIVE),
-        );
+            result.add(
+                "gemini",
+                Some(root["model"]["name"].as_str().unwrap_or("default")),
+                None,
+                Kind::Unsupported(NATIVE),
+            );
+        }
         return result.0;
     }
     let map = root["providers"]

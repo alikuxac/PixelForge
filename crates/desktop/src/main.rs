@@ -518,7 +518,15 @@ impl PixelForgeApp {
         }
         self.advance_playback(ctx);
         #[cfg(feature = "builtin-ai")]
-        self.assistant.poll(&self.editor);
+        {
+            let Self {
+                assistant,
+                documents,
+                active,
+                ..
+            } = self;
+            assistant.poll(&documents[*active].editor);
+        }
         self.poll_mcp(ctx);
         self.panels(ctx);
         let blocked = popup_was_open || egui::Popup::is_any_open(ctx) || self.dialog.is_some();

@@ -1,59 +1,14 @@
-use super::{Settings, compatible};
+use super::Settings;
 use eframe::egui::Ui;
-use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{self, Read, Write},
-    path::{Path, PathBuf},
-};
+use pixelforge_ai::agents::AgentTransport;
+use pixelforge_ai::store;
+use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Connection {
     checked: bool,
-    saved: bool,
+    pub(super) saved: bool,
     pub(super) status: String,
-}
-
-fn path() -> io::Result<PathBuf> {
-    crate::recovery::directory().map(|dir| dir.with_file_name("connection.json"))
-}
-
-fn validate(url: &str, model: &str) -> io::Result<(String, String)> {
-    let url =
-        compatible::normalize_base_url(url).map_err(|_| io::Error::other("Invalid base URL"))?;
-    let model = model.trim();
-    if url.len() > 2048
-        || !matches!(model.chars().count(), 1..=256)
-        || model.contains(char::is_control)
-    {
-        return Err(io::Error::other("Invalid connection settings"));
-    }
-    Ok((url, model.to_owned()))
-}
-
-fn load(path: &Path) -> io::Result<(String, String)> {
-    let metadata = path.symlink_metadata()?;
-    if !metadata.is_file() || metadata.len() > 8192 {
-        return Err(io::Error::other("Invalid connection settings file"));
-    }
-    let value: Value = serde_json::from_reader(fs::File::open(path)?.take(8192))?;
-    validate(
-        value["base_url"].as_str().unwrap_or_default(),
-        value["model"].as_str().unwrap_or_default(),
-    )
-}
-
-fn save(path: &Path, url: &str, model: &str) -> io::Result<()> {
-    let (base_url, model) = validate(url, model)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing settings directory"))?;
-    fs::create_dir_all(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut temp, &json!({"base_url": base_url, "model": model}))?;
-    temp.flush()?;
-    temp.persist(path)?;
-    Ok(())
 }
 
 impl Settings {
@@ -63,74 +18,78 @@ impl Settings {
         }
         self.connection.checked = true;
         #[cfg(not(test))]
-        if let Ok(path) = path() {
-            self.restore_from(&path);
+        if let Ok(home) = store::home() {
+            self.restore_from(&home);
         }
     }
 
-    fn restore_from(&mut self, path: &Path) {
-        match load(path) {
-            Ok((base_url, model)) => {
-                self.compatible = true;
-                self.base_url = base_url;
-                self.model = model;
-                self.connection.saved = true;
+    fn restore_from(&mut self, home: &Path) {
+        let path = store::path(home);
+        if !path.exists() {
+            return;
+        }
+        self.connection.saved = true;
+        match store::load(home) {
+            Ok(saved) => {
+                self.compatible = saved.mode == store::Mode::Api;
+                self.agent_transport = if saved.mode == store::Mode::Agent {
+                    saved.agent.as_ref().map(|agent| agent.transport)
+                } else {
+                    None
+                };
+                self.protocol = saved.protocol;
+                self.base_url = saved.base_url;
+                self.model = saved.model;
+                self.effort = saved.effort;
+                if let Some(agent) = saved.agent {
+                    self.agent_command = agent.command;
+                    self.agent_args = agent.args.join("\n");
+                    self.agent_cwd = agent
+                        .cwd
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default();
+                    if self.agent_transport.is_none() {
+                        self.agent_transport = Some(AgentTransport::Acp);
+                    }
+                }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(_) => {
-                self.connection.saved = true;
-                self.connection.status = "Could not read the saved connection.".into();
+                self.connection.status = "Could not read the saved AI settings.".into();
             }
         }
     }
 
     pub(super) fn connection_ui(&mut self, ui: &mut Ui) {
-        if !self.compatible && !self.connection.saved && self.connection.status.is_empty() {
+        if !self.connection.saved && self.connection.status.is_empty() {
             return;
         }
         ui.separator();
-        ui.strong("Connection");
-        ui.horizontal(|ui| {
-            if self.compatible
-                && ui
-                    .button("Remember")
-                    .on_hover_text("Save this URL and model for the next session.")
-                    .clicked()
-            {
-                self.connection.status =
-                    match path().and_then(|path| save(&path, &self.base_url, &self.model)) {
-                        Ok(()) => {
-                            self.connection.saved = true;
-                            "Saved the URL and model for next time.".into()
-                        }
-                        Err(_) => "Could not save. Check the URL and model name.".into(),
-                    };
-            }
-            if self.connection.saved
-                && ui
-                    .button("Forget")
-                    .on_hover_text(
-                        "Remove the saved URL and model. API keys are managed separately.",
-                    )
-                    .clicked()
-            {
-                self.connection.status = match path().and_then(fs::remove_file) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                        "Could not remove the connection.".into()
+        ui.strong("Saved settings");
+        if self.connection.saved
+            && ui
+                .button("Forget")
+                .on_hover_text(
+                    "Remove the saved mode, protocol, URL, model and effort. API keys are managed separately.",
+                )
+                .clicked()
+        {
+            self.connection.status = match store::home() {
+                Ok(home) => match std::fs::remove_file(store::path(&home)) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        "Could not remove the saved settings.".into()
                     }
                     _ => {
                         self.connection.saved = false;
-                        "Saved connection removed.".into()
+                        "Saved settings removed.".into()
                     }
-                };
-            }
-        });
+                },
+                Err(_) => "Could not locate the saved settings.".into(),
+            };
+        }
         if !self.connection.status.is_empty() {
             ui.small(&self.connection.status);
         } else if self.connection.saved {
-            ui.small("One connection saved. API keys are managed separately.");
-        } else {
-            ui.small("Save the URL and model locally. AI stays off at startup.");
+            ui.small("Settings are stored locally. API keys are managed separately.");
         }
     }
 }

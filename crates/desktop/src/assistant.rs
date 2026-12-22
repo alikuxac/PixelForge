@@ -1,11 +1,15 @@
 use crate::panels::{ACCENT, MUTED};
 use crate::review::{Decision, Review};
 use eframe::egui::{self, Align, Button, Layout, RichText, ScrollArea, TextEdit, Ui};
-use pixelforge_ai::{MAX_PROMPT_CHARS, Proposal, Request, compatible};
+use pixelforge_ai::agents::{AgentConfig, AgentTransport};
+use pixelforge_ai::protocol::{Effort, Protocol};
+use pixelforge_ai::{MAX_PROMPT_CHARS, Proposal, Request};
 use pixelforge_engine::{EditTarget, Editor};
 use std::collections::VecDeque;
 use tokio::{runtime::Runtime, sync::oneshot, task::AbortHandle};
 
+mod chat;
+mod commands;
 mod connection;
 mod panel;
 mod profiles;
@@ -25,10 +29,20 @@ pub(super) struct Assistant {
     pending: Option<Pending>,
     review: Option<Review>,
     runtime: Option<Runtime>,
+    chat: chat::Chat,
 }
 
 struct Settings {
     compatible: bool,
+    agent_transport: Option<AgentTransport>,
+    agent_command: String,
+    agent_args: String,
+    agent_cwd: String,
+    agent_candidates: Vec<AgentConfig>,
+    agent_test: Option<Job<String>>,
+    agent_test_status: String,
+    protocol: Protocol,
+    effort: Effort,
     base_url: String,
     model: String,
     key_input: String,
@@ -44,6 +58,15 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             compatible: false,
+            agent_transport: None,
+            agent_command: String::new(),
+            agent_args: String::new(),
+            agent_cwd: String::new(),
+            agent_candidates: Vec::new(),
+            agent_test: None,
+            agent_test_status: String::new(),
+            protocol: Protocol::ChatCompletions,
+            effort: Effort::Off,
             base_url: "http://localhost:11434/v1".into(),
             model: String::new(),
             key_input: String::new(),
@@ -116,6 +139,7 @@ enum Action {
     #[default]
     None,
     Send,
+    Command,
     Review(Decision),
 }
 
@@ -131,6 +155,7 @@ impl Assistant {
             enabled: self.enabled,
             settings: std::mem::take(&mut self.settings),
             runtime: self.runtime.take(),
+            chat: std::mem::take(&mut self.chat),
             ..Self::default()
         }
     }
@@ -144,6 +169,16 @@ impl Assistant {
             "AI…"
         } else {
             "AI"
+        }
+    }
+
+    pub(super) fn run_input(&mut self) {
+        let input = std::mem::take(&mut self.prompt);
+        let Some(command) = commands::parse(&input) else {
+            return;
+        };
+        if let Some(answer) = self.run_command(command) {
+            self.message("Command", answer);
         }
     }
 
@@ -165,8 +200,9 @@ impl Assistant {
         }
         let provider = self.settings.provider()?;
         let palette = self.share_once.then(|| colors.palette());
-        let request =
-            Request::new(editor, &self.prompt, palette.as_deref()).map_err(|e| e.to_string())?;
+        let request = Request::new(editor, &self.prompt, palette.as_deref())
+            .map_err(|e| e.to_string())?
+            .with_history(self.chat.turns().to_vec());
         self.launch(ctx, editor.edit_target(), async move {
             request
                 .generate(provider)
@@ -192,12 +228,14 @@ impl Assistant {
         };
         self.share_once = false;
         let prompt = std::mem::take(&mut self.prompt);
+        self.chat.push_user(&prompt);
         self.message(label, prompt);
         Ok(())
     }
 
     pub fn poll(&mut self, editor: &Editor) {
         self.settings.poll_models();
+        self.settings.poll_agent_test();
         if self
             .pending
             .as_ref()
@@ -220,6 +258,7 @@ impl Assistant {
         self.pending = None;
         match answer {
             Ok(proposal) => {
+                self.chat.push_assistant(&proposal.summary);
                 self.message("Assistant", &proposal.summary);
                 self.review = Some(Review::new(proposal));
             }
@@ -256,10 +295,10 @@ impl Assistant {
         }
         let mut action = Action::None;
         ui.horizontal(|ui| {
-            let name = if self.settings.compatible {
-                "Compatible API"
-            } else {
-                "Codex config"
+            let name = match self.settings.agent_transport {
+                Some(transport) => transport.label(),
+                None if self.settings.compatible => "Compatible API",
+                None => "Codex config",
             };
             ui.colored_label(ACCENT, name);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -284,6 +323,11 @@ impl Assistant {
             ui.add(egui::Label::new(&self.settings.base_url).truncate())
                 .on_hover_text(&self.settings.base_url);
             ui.add(egui::Label::new(&self.settings.model).truncate());
+            ui.small(format!(
+                "{} · effort {}",
+                self.settings.protocol.label(),
+                self.settings.effort.label()
+            ));
         }
         let reserve = if self.pending.is_some() { 44. } else { 178. };
         ScrollArea::vertical()
@@ -336,16 +380,22 @@ impl Assistant {
         let shortcut = field.has_focus()
             && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         let can_send = !self.prompt.trim().is_empty();
+        let is_command = self.prompt.trim_start().starts_with('/');
+        let label = if is_command { "Run" } else { "Send" };
         if ui
             .add_enabled(
                 can_send,
-                Button::new("Send").min_size(egui::vec2(ui.available_width(), 26.)),
+                Button::new(label).min_size(egui::vec2(ui.available_width(), 26.)),
             )
             .on_hover_text(crate::help::shortcut("Generate a preview  ·  Ctrl+Enter"))
             .clicked()
             || (can_send && shortcut)
         {
-            action = Action::Send;
+            action = if is_command {
+                Action::Command
+            } else {
+                Action::Send
+            };
         }
         action
     }

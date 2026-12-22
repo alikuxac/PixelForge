@@ -36,7 +36,7 @@ try {
     $displayName = if ($Channel -eq 'stable') { 'PixelForge' } else { 'PixelForge Development' }
     $appName = if ($Channel -eq 'stable') { 'PixelForge.app' } else { 'PixelForge Development.app' }
     if (!$Offline) { cargo fetch --locked --target $target }
-    cargo build --workspace --bins --no-default-features --release --locked --offline --target $target --target-dir $build
+    cargo build --workspace --bins --no-default-features --features builtin-ai --release --locked --offline --target $target --target-dir $build
 
     $app = Join-Path $stage $appName
     $bin = Join-Path $app 'Contents/MacOS'

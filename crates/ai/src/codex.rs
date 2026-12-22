@@ -14,7 +14,11 @@ use tokio::{
 
 const MAX_MESSAGE: u64 = 4 * 1024 * 1024;
 
-pub async fn generate(prompt: &str, schema: &Value) -> Result<String> {
+pub async fn generate(
+    prompt: &str,
+    schema: &Value,
+    effort: crate::protocol::Effort,
+) -> Result<String> {
     let dir = tempfile::Builder::new().prefix("pixelforge-").tempdir()?;
     let mut command = Command::new(codex_program());
     #[cfg(windows)]
@@ -35,6 +39,9 @@ pub async fn generate(prompt: &str, schema: &Value) -> Result<String> {
         "web_search=\"disabled\"",
     ] {
         command.args(["-c", setting]);
+    }
+    if effort != crate::protocol::Effort::Off {
+        command.args(["-c", &format!("model_reasoning_effort={}", effort.label())]);
     }
     let mut child = command
         .stdin(Stdio::piped())

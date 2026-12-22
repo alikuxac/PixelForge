@@ -91,11 +91,8 @@ fn opencode_resolves_model_aliases_and_flags_native_packages() {
     assert_eq!(profiles.len(), 3);
     assert_eq!(profiles[0].model, "studio-v1");
     assert_eq!(profiles[0].kind, Kind::ChatCompletions);
-    assert!(
-        profiles[1..]
-            .iter()
-            .all(|p| matches!(p.kind, Kind::Unsupported(_)))
-    );
+    assert_eq!(profiles[1].kind, Kind::Responses);
+    assert_eq!(profiles[2].kind, Kind::AnthropicMessages);
 }
 
 #[test]
@@ -138,22 +135,26 @@ fn pi_model_api_overrides_and_continue_arrays() {
     )
     .unwrap();
     assert_eq!(profiles[0].kind, Kind::ChatCompletions);
-    assert!(matches!(profiles[1].kind, Kind::Unsupported(_)));
+    assert_eq!(profiles[1].kind, Kind::AnthropicMessages);
     let profiles = fixture(".continue/config.json",r#"{"models":[{"provider":"openai","model":"sample","apiBase":"http://localhost:10000/v1"}]}"#).unwrap();
     assert_eq!(profiles[0].base_url, "http://localhost:10000/v1");
     assert_eq!(profiles[0].model, "sample");
 }
 
 #[test]
-fn native_cli_settings_are_explicitly_unavailable() {
-    for (file, body) in [
-        (".claude/settings.json", r#"{"model":"opus"}"#),
-        (".gemini/settings.json", r#"{"model":{"name":"gemini"}}"#),
-    ] {
-        let profiles = fixture(file, body).unwrap();
-        assert!(matches!(profiles[0].kind, Kind::Unsupported(_)));
-        assert!(profiles[0].base_url.is_empty());
-    }
+fn claude_settings_use_messages_and_gemini_stays_unavailable() {
+    let profiles = fixture(".claude/settings.json", r#"{"model":"opus"}"#).unwrap();
+    assert_eq!(profiles[0].kind, Kind::AnthropicMessages);
+    assert_eq!(profiles[0].base_url, "https://api.anthropic.com/v1");
+    let profiles = fixture(
+        ".claude/settings.json",
+        r#"{"model":"opus","env":{"ANTHROPIC_BASE_URL":"https://example.org/v1"}}"#,
+    )
+    .unwrap();
+    assert_eq!(profiles[0].base_url, "https://example.org/v1");
+    let profiles = fixture(".gemini/settings.json", r#"{"model":{"name":"gemini"}}"#).unwrap();
+    assert!(matches!(profiles[0].kind, Kind::Unsupported(_)));
+    assert!(profiles[0].base_url.is_empty());
 }
 
 #[test]
@@ -207,11 +208,8 @@ fn skips_disabled_entries_and_blocks_native_urls_and_inherited_protocols() {
         }
     }"#).unwrap();
     assert_eq!(profiles.len(), 2);
-    assert!(
-        profiles
-            .iter()
-            .all(|p| matches!(p.kind, Kind::Unsupported(_)))
-    );
+    assert_eq!(profiles[0].kind, Kind::AnthropicMessages);
+    assert_eq!(profiles[1].kind, Kind::Responses);
 }
 
 #[test]
@@ -248,7 +246,7 @@ fn referenced_array_models_respect_overrides_and_disabled_entries() {
     .unwrap();
     assert_eq!(profiles.len(), 2);
     assert_eq!(profiles[0].model, "native");
-    assert!(matches!(profiles[0].kind, Kind::Unsupported(_)));
+    assert_eq!(profiles[0].kind, Kind::AnthropicMessages);
     assert_eq!(profiles[1].model, "regular");
 }
 
@@ -329,8 +327,7 @@ fn model_discovery_never_substitutes_for_invalid_or_disabled_entries() {
         json!({"models":[{"id":"hidden","disabled":true}]}),
         json!({"models":[{"id":""}]}),
         json!({"models":null}),
-        json!({"api":"anthropic-messages"}),
-        json!({"wire_api":"responses"}),
+        json!({"api":"bedrock-converse"}),
     ] {
         let mut entry = value;
         entry["baseURL"] = json!("https://example.org/v1");
@@ -343,8 +340,6 @@ fn model_discovery_never_substitutes_for_invalid_or_disabled_entries() {
     }
     for entry in [
         json!({"provider":"openai"}),
-        json!({"provider":"anthropic", "baseURL":"https://example.org/v1"}),
-        json!({"baseURL":"https://example.org/v1/messages"}),
         json!({"baseURL":"https://example.org/sk-private"}),
         json!({"baseURL":"https://example.org/{env:INPUT}"}),
         json!({"baseURL":"https://example.org/?token=private"}),
@@ -354,6 +349,36 @@ fn model_discovery_never_substitutes_for_invalid_or_disabled_entries() {
             "{entry}"
         );
     }
+}
+
+#[test]
+fn native_endpoints_are_classified_by_suffix_and_protocol() {
+    let profiles = fixture(
+        "settings.json",
+        r#"{"baseURL":"https://example.org/v1/messages"}"#,
+    )
+    .unwrap();
+    assert_eq!(profiles[0].kind, Kind::AnthropicMessages);
+    let profiles = fixture(
+        "settings.json",
+        r#"{"baseURL":"https://example.org/v1/responses"}"#,
+    )
+    .unwrap();
+    assert_eq!(profiles[0].kind, Kind::Responses);
+    let profiles = fixture(
+        "settings.json",
+        r#"{"provider":"anthropic","baseURL":"https://example.org/v1","model":"claude"}"#,
+    )
+    .unwrap();
+    assert_eq!(profiles[0].kind, Kind::AnthropicMessages);
+    let profiles = fixture(
+        "settings.json",
+        r#"{"api":"openai-responses","baseURL":"https://example.org/v1","model":"gpt"}"#,
+    )
+    .unwrap();
+    assert_eq!(profiles[0].kind, Kind::Responses);
+    let profiles = fixture("settings.json", r#"{"provider":"openai","model":"gpt"}"#).unwrap();
+    assert_eq!(profiles[0].kind, Kind::ChatCompletions);
 }
 
 #[test]

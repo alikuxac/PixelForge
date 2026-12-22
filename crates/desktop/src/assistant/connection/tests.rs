@@ -1,33 +1,80 @@
 use super::*;
+use pixelforge_ai::agents::{AgentConfig, AgentTransport};
+use pixelforge_ai::protocol::{Effort, Protocol};
 
 #[test]
-fn remembered_metadata_is_validated_and_excludes_keys() {
+fn saved_settings_restore_mode_protocol_url_model_and_effort() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("PixelForge/connection.json");
-    let settings = Settings {
-        base_url: "https://example.org/v1/".into(),
+    let home = dir.path();
+    let saved = store::Settings {
+        mode: store::Mode::Api,
+        protocol: Protocol::Responses,
+        base_url: "https://example.org/v1".into(),
         model: "pixel".into(),
-        key_input: "example-only".into(),
-        ..Settings::default()
+        effort: Effort::High,
+        agent: None,
     };
-    save(&path, &settings.base_url, &settings.model).unwrap();
-    let contents: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(
-        contents,
-        json!({"base_url":"https://example.org/v1", "model":"pixel"})
-    );
-    assert!(save(&path, "https://example.org/v1?token=example-only", "other").is_err());
+    store::save(home, &saved).unwrap();
     let mut restored = Settings::default();
-    restored.restore_from(&path);
+    restored.restore_from(home);
     assert!(restored.compatible && restored.connection.saved);
-    assert!(restored.key_input.is_empty() && restored.listing.is_none());
+    assert_eq!(restored.protocol, Protocol::Responses);
+    assert_eq!(restored.base_url, "https://example.org/v1");
     assert_eq!(restored.model, "pixel");
-    fs::write(
-        &path,
-        r#"{"base_url":"http://remote.invalid", "model":"remote"}"#,
+    assert_eq!(restored.effort, Effort::High);
+    assert!(restored.key_input.is_empty() && restored.listing.is_none());
+    let contents = std::fs::read_to_string(store::path(home)).unwrap();
+    assert!(!contents.contains("api_key") && !contents.contains("sk-"));
+}
+
+#[test]
+fn invalid_saved_settings_are_reported_without_overwriting_the_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    std::fs::write(
+        store::path(home),
+        r#"{"mode":"api","base_url":"http://remote.invalid"}"#,
     )
     .unwrap();
     let mut rejected = Settings::default();
-    rejected.restore_from(&path);
-    assert!(!rejected.compatible && !rejected.connection.status.is_empty());
+    rejected.restore_from(home);
+    assert!(!rejected.compatible);
+    assert!(rejected.connection.saved);
+    assert!(!rejected.connection.status.is_empty());
+}
+
+#[test]
+fn missing_settings_leave_the_defaults_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.restore_from(dir.path());
+    assert!(!settings.compatible && !settings.connection.saved);
+    assert!(settings.connection.status.is_empty());
+}
+
+#[test]
+fn saved_agent_settings_restore_transport_and_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let saved = store::Settings {
+        mode: store::Mode::Agent,
+        protocol: Protocol::ChatCompletions,
+        base_url: "http://localhost:11434/v1".into(),
+        model: String::new(),
+        effort: Effort::Off,
+        agent: Some(AgentConfig {
+            transport: AgentTransport::Cli,
+            command: "agent-cli".into(),
+            args: vec!["--json".into(), "--quiet".into()],
+            cwd: None,
+        }),
+    };
+    store::save(home, &saved).unwrap();
+    let mut restored = Settings::default();
+    restored.restore_from(home);
+    assert!(!restored.compatible);
+    assert_eq!(restored.agent_transport, Some(AgentTransport::Cli));
+    assert_eq!(restored.agent_command, "agent-cli");
+    assert_eq!(restored.agent_args, "--json\n--quiet");
+    assert!(restored.connection.saved);
 }

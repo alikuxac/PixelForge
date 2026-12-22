@@ -1,6 +1,10 @@
 use super::{Job, profiles};
 use eframe::egui::{self, Button, ScrollArea, TextEdit, Ui};
-use pixelforge_ai::{Provider, compatible, credentials};
+use pixelforge_ai::agents::{self, AgentConfig, AgentTransport};
+use pixelforge_ai::protocol::{Effort, Protocol};
+use pixelforge_ai::{credentials, providers, store};
+use serde_json::json;
+use std::path::PathBuf;
 use tokio::runtime::Runtime;
 
 impl super::Settings {
@@ -10,12 +14,15 @@ impl super::Settings {
         self.model_filter.clear();
         self.listing = None;
         self.import = profiles::Import::default();
+        self.agent_test_status.clear();
     }
 
     pub(super) fn reset_connection(&mut self) {
         self.clear_input();
         self.models.clear();
         self.connection.status.clear();
+        self.agent_test = None;
+        self.agent_test_status.clear();
     }
 
     pub(super) fn connect(
@@ -23,10 +30,11 @@ impl super::Settings {
         ctx: &egui::Context,
         runtime: &mut Option<Runtime>,
     ) -> Result<(), String> {
-        let root = compatible::normalize_base_url(&self.base_url).map_err(|e| e.to_string())?;
+        let root = providers::normalize_base_url(&self.base_url).map_err(|e| e.to_string())?;
+        let protocol = self.protocol;
         self.listing = Some(Job::start(runtime, ctx, async move {
             let key = credentials::load(&root).map_err(|e| e.to_string())?;
-            compatible::list_models(&root, key.as_deref())
+            providers::list_models(&root, protocol, key.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         })?);
@@ -52,17 +60,81 @@ impl super::Settings {
         }
     }
 
-    pub(super) fn provider(&self) -> Result<Provider, String> {
-        if !self.compatible {
-            return Ok(Provider::Codex);
+    pub(super) fn poll_agent_test(&mut self) {
+        let Some(result) = self.agent_test.as_mut().and_then(Job::poll) else {
+            return;
+        };
+        self.agent_test = None;
+        self.agent_test_status = match result {
+            Ok(_) => "Agent responded with valid JSON.".into(),
+            Err(error) => error,
+        };
+    }
+
+    fn agent_config(&self) -> Result<AgentConfig, String> {
+        let command = self.agent_command.trim();
+        let args = self
+            .agent_args
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let cwd = if self.agent_cwd.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(self.agent_cwd.trim()))
+        };
+        let config = AgentConfig {
+            transport: self.agent_transport.unwrap_or(AgentTransport::Acp),
+            command: command.to_owned(),
+            args,
+            cwd,
+        };
+        config.validate().map_err(|error| error.to_string())?;
+        Ok(config)
+    }
+
+    fn test_agent(&mut self, ctx: &egui::Context, runtime: &mut Option<Runtime>) {
+        let config = match self.agent_config() {
+            Ok(config) => config,
+            Err(error) => {
+                self.agent_test_status = error;
+                return;
+            }
+        };
+        self.agent_test_status = "Starting agent...".into();
+        self.agent_test = match Job::start(runtime, ctx, async move {
+            agents::generate(&config, "Reply with an empty JSON object.", &json!({}))
+                .await
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(job) => Some(job),
+            Err(error) => {
+                self.agent_test_status = error;
+                None
+            }
+        };
+    }
+
+    pub(super) fn provider(&self) -> Result<pixelforge_ai::Provider, String> {
+        if self.agent_transport.is_some() {
+            return Ok(pixelforge_ai::Provider::Agent(self.agent_config()?));
         }
-        let base_url = compatible::normalize_base_url(&self.base_url).map_err(|e| e.to_string())?;
+        if !self.compatible {
+            return Ok(pixelforge_ai::Provider::Codex {
+                effort: self.effort,
+            });
+        }
+        let base_url = providers::normalize_base_url(&self.base_url).map_err(|e| e.to_string())?;
         if self.model.trim().is_empty() {
             return Err("Enter a model in Settings.".into());
         }
-        Ok(Provider::Compatible {
+        Ok(pixelforge_ai::Provider::Api {
             base_url,
+            protocol: self.protocol,
             model: self.model.clone(),
+            effort: self.effort,
         })
     }
 
@@ -124,25 +196,243 @@ impl super::Settings {
             });
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, runtime: &mut Option<Runtime>) {
-        let previous = self.compatible;
-        ui.radio_value(&mut self.compatible, false, "Codex CLI · config.toml");
-        ui.radio_value(&mut self.compatible, true, "OpenAI-compatible API");
-        if previous != self.compatible {
-            self.reset_connection();
+    fn effort_picker(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Effort");
+            egui::ComboBox::from_id_salt("provider-effort")
+                .selected_text(self.effort.label())
+                .show_ui(ui, |ui| {
+                    for effort in Effort::ALL {
+                        ui.selectable_value(&mut self.effort, effort, effort.label());
+                    }
+                });
+        });
+    }
+
+    fn protocol_picker(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("API");
+            egui::ComboBox::from_id_salt("provider-protocol")
+                .selected_text(self.protocol.label())
+                .width((ui.available_width() - 8.).max(80.))
+                .show_ui(ui, |ui| {
+                    for protocol in Protocol::ALL {
+                        if ui
+                            .selectable_value(&mut self.protocol, protocol, protocol.label())
+                            .changed()
+                        {
+                            self.reset_connection();
+                        }
+                    }
+                });
+        });
+    }
+
+    fn save_button(&mut self, ui: &mut Ui) {
+        if ui
+            .button("Save settings")
+            .on_hover_text("Store the mode, protocol, URL, model and effort in the local settings file. Keys stay in the system credential store.")
+            .clicked()
+        {
+            self.remember();
         }
+    }
+
+    fn set_mode(&mut self, compatible: bool, transport: Option<AgentTransport>) {
+        if self.compatible == compatible && self.agent_transport == transport {
+            return;
+        }
+        self.compatible = compatible;
+        self.agent_transport = transport;
+        if transport.is_some() && self.agent_candidates.is_empty() {
+            self.agent_candidates = pixelforge_ai::profiles::discover_agents();
+        }
+        self.reset_connection();
+    }
+
+    fn agent_ui(&mut self, ui: &mut Ui, runtime: &mut Option<Runtime>) {
+        if self.agent_candidates.is_empty() {
+            self.agent_candidates = pixelforge_ai::profiles::discover_agents();
+        }
+        ui.label("Agent executable");
+        if !self.agent_candidates.is_empty() {
+            let selected = self.agent_candidates.iter().position(|candidate| {
+                candidate.command == self.agent_command
+                    && candidate.transport == self.agent_transport.unwrap_or(AgentTransport::Acp)
+            });
+            egui::ComboBox::from_id_salt("agent-command-candidates")
+                .selected_text(selected.map_or_else(
+                    || "Choose detected agent".into(),
+                    |index| self.agent_candidates[index].command.clone(),
+                ))
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (index, candidate) in self.agent_candidates.iter().enumerate() {
+                        if ui
+                            .selectable_label(selected == Some(index), &candidate.command)
+                            .clicked()
+                        {
+                            self.agent_command = candidate.command.clone();
+                            self.agent_args = candidate.args.join("\n");
+                            self.agent_cwd = candidate
+                                .cwd
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_default();
+                            self.agent_test_status.clear();
+                            ui.close();
+                        }
+                    }
+                });
+        }
+        if ui
+            .add(
+                TextEdit::singleline(&mut self.agent_command)
+                    .desired_width(f32::INFINITY)
+                    .char_limit(512)
+                    .hint_text("Executable name or absolute path"),
+            )
+            .changed()
+        {
+            self.agent_test_status.clear();
+        }
+        ui.horizontal(|ui| {
+            ui.strong("Transport");
+            for transport in [AgentTransport::Acp, AgentTransport::Cli] {
+                ui.radio_value(
+                    &mut self.agent_transport,
+                    Some(transport),
+                    transport.label(),
+                );
+            }
+        });
+        ui.label("Arguments (one per line)");
+        ui.add(
+            TextEdit::multiline(&mut self.agent_args)
+                .desired_width(f32::INFINITY)
+                .desired_rows(2)
+                .char_limit(8192),
+        );
+        ui.label("Working directory (optional)");
+        ui.add(
+            TextEdit::singleline(&mut self.agent_cwd)
+                .desired_width(f32::INFINITY)
+                .char_limit(4096)
+                .hint_text("Current directory"),
+        );
+        ui.horizontal(|ui| {
+            let running = self.agent_test.is_some();
+            if ui
+                .add_enabled(!running, Button::new("Test connection"))
+                .on_hover_text("Start the agent and validate one bounded JSON response.")
+                .clicked()
+            {
+                self.test_agent(ui.ctx(), runtime);
+            }
+            if running {
+                ui.spinner();
+            }
+        });
+        if !self.agent_test_status.is_empty() {
+            ui.small(&self.agent_test_status);
+        }
+        self.save_button(ui);
+        self.connection_ui(ui);
+    }
+
+    fn remember(&mut self) {
+        let agent = if self.agent_transport.is_some() {
+            match self.agent_config() {
+                Ok(config) => Some(config),
+                Err(error) => {
+                    self.notice = error;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let settings = store::Settings {
+            mode: if agent.is_some() {
+                store::Mode::Agent
+            } else if self.compatible {
+                store::Mode::Api
+            } else {
+                store::Mode::Codex
+            },
+            protocol: self.protocol,
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            effort: self.effort,
+            agent,
+        };
+        let Ok(home) = store::home() else {
+            return;
+        };
+        self.notice = match store::save(&home, &settings) {
+            Ok(()) => {
+                self.connection.saved = true;
+                "Saved AI settings locally.".into()
+            }
+            Err(error) => error.to_string(),
+        };
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui, runtime: &mut Option<Runtime>) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(
+                    !self.compatible && self.agent_transport.is_none(),
+                    "Codex CLI · config.toml",
+                )
+                .clicked()
+            {
+                self.set_mode(false, None);
+            }
+            if ui
+                .selectable_label(self.compatible, "Bring your own API key")
+                .clicked()
+            {
+                self.set_mode(true, None);
+            }
+            if ui
+                .selectable_label(
+                    self.agent_transport == Some(AgentTransport::Acp),
+                    "ACP agent",
+                )
+                .clicked()
+            {
+                self.set_mode(false, Some(AgentTransport::Acp));
+            }
+            if ui
+                .selectable_label(
+                    self.agent_transport == Some(AgentTransport::Cli),
+                    "CLI agent",
+                )
+                .clicked()
+            {
+                self.set_mode(false, Some(AgentTransport::Cli));
+            }
+        });
         if let Some(profile) = self.import.ui(ui) {
             self.apply_profile(profile);
         }
         ui.separator();
+        if self.agent_transport.is_some() {
+            self.agent_ui(ui, runtime);
+            return;
+        }
         if !self.compatible {
             ui.small("Each request uses the provider, model and credentials configured in Codex. No separate PixelForge key is needed.");
             ui.small(
                 "Keep the Codex CLI on PATH. Change your defaults in the Codex config.toml file.",
             );
+            self.effort_picker(ui);
+            self.save_button(ui);
             self.connection_ui(ui);
             return;
         }
+        self.protocol_picker(ui);
         ui.label("Base URL");
         if ui
             .add(
@@ -226,6 +516,8 @@ impl super::Settings {
         {
             self.connection.status.clear();
         }
+        self.effort_picker(ui);
+        self.save_button(ui);
         if !self.notice.is_empty() {
             ui.small(&self.notice);
         } else if self.models.is_empty() && self.listing.is_none() {
@@ -234,3 +526,6 @@ impl super::Settings {
         self.connection_ui(ui);
     }
 }
+
+#[cfg(test)]
+mod tests;

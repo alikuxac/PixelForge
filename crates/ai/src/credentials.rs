@@ -1,4 +1,4 @@
-use crate::compatible::normalize_base_url;
+use crate::providers::normalize_base_url;
 use anyhow::{Result, anyhow};
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -32,7 +32,7 @@ pub fn save(base_url: &str, key: &str) -> Result<()> {
 #[cfg(any(windows, target_os = "macos"))]
 fn store_key(entry: &keyring::Entry, key: &str) -> Result<()> {
     entry
-        .set_password(crate::compatible::validate_key(key)?)
+        .set_password(crate::providers::validate_key(key)?)
         .map_err(|_| anyhow!("Could not save the API key in the system credential store"))
 }
 

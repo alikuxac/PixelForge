@@ -40,11 +40,19 @@ impl PixelForgeApp {
             .inner;
         match action {
             Action::None | Action::Review(Decision::None) => (),
+            Action::Command => self.assistant.run_input(),
             Action::Send => {
                 self.commit_duration();
                 self.timeline.stop();
-                if let Err(error) = self.assistant.start(ctx, &self.editor, &self.colors) {
-                    self.assistant.message("Could not send", error);
+                let Self {
+                    assistant,
+                    documents,
+                    active,
+                    ..
+                } = self;
+                let document = &documents[*active];
+                if let Err(error) = assistant.start(ctx, &document.editor, &document.colors) {
+                    assistant.message("Could not send", error);
                 }
             }
             Action::Review(Decision::Reject) => {
@@ -54,7 +62,10 @@ impl PixelForgeApp {
             Action::Review(Decision::Accept) => {
                 if let Some(review) = self.assistant.review.take() {
                     match self.apply_proposal(review.proposal.batch, "AI") {
-                        Ok(()) => self.assistant.message("Accepted", &self.status),
+                        Ok(()) => {
+                            let status = self.status.clone();
+                            self.assistant.message("Accepted", status);
+                        }
                         Err(err) => self.assistant.message("Could not apply", err),
                     }
                 }

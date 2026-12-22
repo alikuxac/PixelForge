@@ -131,18 +131,18 @@ Packaging scripts are in `scripts/`. Use `-Channel development` for beta builds 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, branch model and release process. See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards and [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
-## Built-in AI assistant (deferred)
+## Built-in AI assistant
 
-The built-in AI assistant is **on hold** and excluded from default builds. Default packages do not include model discovery or provider integrations. The toolbar shows an inactive **AI · Coming soon** control; MCP sharing works independently of the assistant.
+The built-in AI assistant is included in default builds and starts disabled until the artist enables it. It supports the Codex app server, OpenAI-compatible APIs, installed ACP agents, and explicit CLI agents. MCP sharing works independently of the assistant.
 
-When development resumes, artists will be able to request natural-language edits such as:
+Artists can request natural-language edits such as:
 
 - "Draw a 16×16 healing potion using my current palette."
 - "Create four frames of a flickering campfire."
 - "Add a one-pixel dark outline around the selected sprite."
 - "Replace the blue colors with a sunset palette."
 
-Proposed edits are validated before applying and each accepted batch applies as one undoable edit. Providers connect through the Codex CLI app server or OpenAI-compatible endpoints. Credentials (API URL, model, key) are saved separately and can be forgotten at any time.
+Proposed edits are validated before applying and each accepted batch applies as one undoable edit. Installed-agent mode uses the agent's own login through ACP or sends the bounded prompt to an explicitly configured CLI process. PixelForge never imports agent secrets or invokes commands through a shell. API credentials remain in the system credential store and can be forgotten at any time.
 
 ## Technical notes
 
@@ -178,7 +178,7 @@ PixelForge is at `0.0.1`. Everything here is subject to change before `1.0.0`.
 | Animation | Multiple frames, per-frame duration (ms), onion skin preview, tags/loops, playback controls, sprite sheet, GIF and APNG export |
 | MCP sharing | Streamable HTTP (localhost, default `4417`) + stdio bridge, seven tools (including `export_custom`), opt-in per document, proposals wait for review |
 | Auto-accept proposals | Apply AI/agent edits without manual Accept/Reject (toggle in MCP panel) |
-| Deferred / not yet | Built-in AI assistant, provider credentials, model discovery, agent profile import |
+| Deferred / not yet | Native image generation, Linux packaging and provider-specific tool extensions |
 
 The full roadmap with acceptance checks lives in [PLAN.md](PLAN.md).
 
