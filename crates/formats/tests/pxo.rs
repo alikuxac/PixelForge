@@ -4,10 +4,6 @@ use serde_json::{Value, json};
 use std::io::{Cursor, Read, Write};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-// Original 3×2 test drawing saved by Pixelorama v1.2.4-stable (Orama-Interactive/
-// Pixelorama f3cb9ab2065042ba6b31beee4204221ff9006d50) on Godot 4.7 headless
-// with include_blended_images enabled. Pixelorama's own
-// Frame.get_duration_in_seconds reported 100 and 250 ms (1 and 2.5 at 10 FPS).
 const GLIDER: &[u8] = include_bytes!("fixtures/glider.pxo");
 
 #[test]

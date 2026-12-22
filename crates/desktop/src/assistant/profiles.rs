@@ -1,6 +1,3 @@
-//! Checking known paths, reading a chosen file and using a profile are three
-//! distinct user actions. None of these actions contacts a provider.
-
 use super::Settings;
 use eframe::egui::{self, Button, Ui};
 use pixelforge_ai::profiles::{self, Kind, Profile, Source};

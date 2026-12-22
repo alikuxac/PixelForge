@@ -1,5 +1,3 @@
-//! Live MCP access is scoped to one explicit opt-in. The UI thread owns the
-//! session, captures immutable snapshots and is the only place edits can land.
 mod read;
 #[cfg(test)]
 mod tests;
@@ -29,8 +27,6 @@ pub(super) struct Sharing {
     notice: String,
     session: Option<Session>,
     pipe_only: bool,
-    /// When enabled, MCP proposals from AI agents are applied immediately
-    /// without requiring manual Accept/Reject in the MCP panel.
     auto_accept: bool,
     #[cfg(any(windows, target_os = "macos"))]
     tray: Option<tray::HiddenWindow>,
@@ -77,8 +73,6 @@ impl SharedDocument {
         }
     }
 
-    // The engine revision covers undo/redo and edits. Our public revision
-    // also tracks navigation, selection, the preset and project swatches.
     fn sync(&mut self, editor: &Editor, palette: (usize, usize)) {
         if editor.matches_target(&self.target) && self.palette == palette {
             return;
@@ -223,8 +217,6 @@ impl SharedDocument {
         let _ = reply.send(response);
     }
 
-    // Keep PNG encoding and the potentially large raster batch off the UI thread.
-    // At most one snapshot is being processed in addition to the review on screen.
     fn launch(
         &mut self,
         ctx: &egui::Context,
@@ -306,8 +298,6 @@ impl Sharing {
 }
 
 impl PixelForgeApp {
-    // Hidden windows still process incoming requests, preview completions and
-    // recovery deadlines. Skip the canvas, timeline, and all keyboard shortcuts.
     pub(super) fn background_frame(&mut self, ctx: &egui::Context) -> bool {
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(tray) = &self.sharing.tray {
@@ -353,7 +343,6 @@ impl PixelForgeApp {
             return;
         };
 
-        // Sync and finish any pending job, then check auto-accept.
         let should_auto = {
             let doc = &mut session.document;
             doc.sync(&self.editor, self.colors.palette_key());
@@ -374,9 +363,7 @@ impl PixelForgeApp {
             return;
         }
 
-        // Normal path: handle incoming requests.
         let doc = &mut session.document;
-        // sync and finish_job were already done above.
         for _ in 0..4 {
             match session.server.try_recv() {
                 Ok(incoming) => {

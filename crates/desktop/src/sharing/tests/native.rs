@@ -1,12 +1,9 @@
-//! Run alone with --ignored on an interactive Windows desktop. This exercises
-//! the real OS event loop, including redraws after the window goes idle.
 use super::*;
 use pixelforge_mcp::pipe::HttpEndpoint;
 use std::{os::windows::process::CommandExt, process::Command, thread};
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
 fn visible() -> bool {
-    // A helper owned by a graphics driver can also become MainWindowHandle.
     let output = Command::new("powershell.exe")
         .args([
             "-NoProfile",

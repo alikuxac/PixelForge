@@ -1,4 +1,3 @@
-//! Shared preview and commit path for built-in and external proposals.
 use crate::{PixelForgeApp, panels::ACCENT};
 use eframe::egui::{self, Button, Color32, ScrollArea, Ui};
 use pixelforge_ai::Proposal;

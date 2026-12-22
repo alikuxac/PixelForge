@@ -1,5 +1,3 @@
-//! Raster interchange uses the engine's canvas composites, excluding editor overlays.
-
 use crate::Result;
 use anyhow::{Context, ensure};
 use pixelforge_engine::{
@@ -7,12 +5,9 @@ use pixelforge_engine::{
 };
 use std::io::{BufRead, Seek, Write};
 
-/// Output scale mode for custom export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScaleMode {
-    /// Percentage scale (100 = original size, 200 = double, 50 = half …).
     Percent(u32),
-    /// Exact output dimensions, scaled with nearest-neighbor sampling.
     Custom { width: u32, height: u32 },
 }
 
@@ -22,24 +17,21 @@ impl Default for ScaleMode {
     }
 }
 
-/// Which frames to include in a custom export.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameRange {
-    /// Every frame in the timeline.
     #[default]
     All,
-    /// Inclusive range of frame indices.
-    Range { from: usize, to: usize },
+    Range {
+        from: usize,
+        to: usize,
+    },
 }
 
-/// Full configuration for a custom export.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExportConfig {
     pub scale: ScaleMode,
-    /// Background colour used to fill transparent pixels.
     pub background: Rgba,
     pub frame_range: FrameRange,
-    /// File name pattern where `{n}` is replaced by the zero-padded frame index.
     pub naming: String,
 }
 
@@ -60,7 +52,6 @@ impl ExportConfig {
     }
 }
 
-/// Resize a cel with nearest-neighbor sampling.
 fn scale_cel(cel: &Cel, scale: &ScaleMode) -> Result<Cel, EngineError> {
     let src_w = cel.width();
     let src_h = cel.height();
@@ -101,7 +92,6 @@ fn scale_cel(cel: &Cel, scale: &ScaleMode) -> Result<Cel, EngineError> {
     Cel::from_pixels(dst_w, dst_h, Point::default(), pixels)
 }
 
-/// Fill fully transparent pixels with the background colour.
 fn apply_background(cel: &Cel, background: Rgba) -> Cel {
     let mut pixels = cel.pixels().to_vec();
     for pixel in &mut pixels {
@@ -113,7 +103,6 @@ fn apply_background(cel: &Cel, background: Rgba) -> Cel {
         .expect("background fill keeps dimensions valid")
 }
 
-/// Export a single frame as PNG with custom scale, background and frame index.
 pub fn export_png_custom(
     editor: &Editor,
     config: &ExportConfig,
@@ -126,7 +115,6 @@ pub fn export_png_custom(
     write_png(&with_bg, writer)
 }
 
-/// Export selected frames as an animated GIF with custom scale and background.
 pub fn export_gif_custom(editor: &Editor, config: &ExportConfig, writer: impl Write) -> Result<()> {
     let frames = config.frame_indices(editor.frame_count());
     ensure!(!frames.is_empty(), "Choose at least one frame to export");
@@ -163,7 +151,6 @@ pub fn export_gif_custom(editor: &Editor, config: &ExportConfig, writer: impl Wr
     Ok(())
 }
 
-/// Export selected frames as a PNG sprite sheet with custom scale and background.
 pub fn export_sheet_custom(
     editor: &Editor,
     config: &ExportConfig,
@@ -219,7 +206,6 @@ pub fn export_sheet_custom(
     Ok(())
 }
 
-/// Open a static PNG as one editable straight-alpha RGBA layer.
 pub fn import_png(reader: impl BufRead + Seek) -> Result<Editor> {
     let mut decoder = png::Decoder::new(reader);
     decoder.set_ignore_text_chunk(true);
@@ -237,8 +223,6 @@ pub fn import_png(reader: impl BufRead + Seek) -> Result<Editor> {
         "Animated PNG import is unsupported"
     );
 
-    // The decoder expands indexed colors, low bit depths and tRNS into 8-bit
-    // samples. Grayscale pixels still need their intensity copied to RGB.
     let pixels = match reader.output_color_type() {
         (png::ColorType::Rgba, png::BitDepth::Eight) => {
             let mut pixels = vec![[0; 4]; count as usize];
@@ -268,12 +252,10 @@ fn png_writer<W: Write>(writer: W, width: u32, height: u32) -> Result<png::Write
     Ok(encoder.write_header()?)
 }
 
-/// Write only the active frame, clipped to the canvas.
 pub fn export_png(editor: &Editor, writer: impl Write) -> Result<()> {
     write_png(&editor.composite(), writer)
 }
 
-/// Encode an already rendered RGBA image without creating a temporary document.
 pub fn write_png(canvas: &Cel, writer: impl Write) -> Result<()> {
     let mut png = png_writer(writer, canvas.width(), canvas.height())?;
     png.write_image_data(canvas.pixels().as_flattened())?;
@@ -281,7 +263,6 @@ pub fn write_png(canvas: &Cel, writer: impl Write) -> Result<()> {
     Ok(())
 }
 
-/// Write a row-major PNG sprite sheet with transparent padding on the final row.
 pub fn export_sheet(editor: &Editor, columns: usize, writer: impl Write) -> Result<()> {
     let frames = editor.frame_count();
     ensure!(
@@ -301,7 +282,6 @@ pub fn export_sheet(editor: &Editor, columns: usize, writer: impl Write) -> Resu
         "Sprite sheet exceeds the document pixel limit"
     );
 
-    // Stream one row of frames at a time to avoid retaining the whole sheet.
     let mut png = png_writer(writer, sheet_width, sheet_height)?;
     let mut stream = png.stream_writer()?;
     let stride = sheet_width as usize;
@@ -328,15 +308,12 @@ pub fn export_sheet(editor: &Editor, columns: usize, writer: impl Write) -> Resu
     Ok(())
 }
 
-/// Write a looping animation with a local palette per frame. GIF has 1-bit
-/// transparency and a clock measured in hundredths of a second.
 pub fn export_gif(editor: &Editor, writer: impl Write) -> Result<()> {
     let [width, height] = editor.canvas_size();
     let width = u16::try_from(width).context("Canvas is too wide for GIF")?;
     let height = u16::try_from(height).context("Canvas is too tall for GIF")?;
     let mut encoder = gif::Encoder::new(writer, width, height, &[])?;
     encoder.set_repeat(gif::Repeat::Infinite)?;
-    // Round cumulative time, so e.g. 60 frames at 16 ms still take 960 ms.
     let mut remainder_ms = 5;
     for index in 0..editor.frame_count() {
         let ms = u64::from(editor.frame_duration(index)?.max(10)) + remainder_ms;
@@ -359,8 +336,6 @@ pub fn export_gif(editor: &Editor, writer: impl Write) -> Result<()> {
     Ok(())
 }
 
-/// Write a looping animated PNG. Every frame is a full-canvas RGBA image with
-/// its own delay, so the animation is lossless and keeps full 8-bit alpha.
 pub fn export_apng(editor: &Editor, writer: impl Write) -> Result<()> {
     let [width, height] = editor.canvas_size();
     let frames = editor.frame_count();
@@ -374,8 +349,6 @@ pub fn export_apng(editor: &Editor, writer: impl Write) -> Result<()> {
     let mut png = encoder.write_header()?;
     for index in 0..frames {
         if frames > 1 {
-            // APNG delays are a rational number of seconds. Milliseconds over
-            // 1000 keeps every duration exact up to the document limit.
             png.set_frame_delay(u16::try_from(editor.frame_duration(index)?)?, 1000)?;
             png.set_dispose_op(png::DisposeOp::Background)?;
             png.set_blend_op(png::BlendOp::Source)?;
@@ -387,8 +360,6 @@ pub fn export_apng(editor: &Editor, writer: impl Write) -> Result<()> {
     Ok(())
 }
 
-// Some decoders clear opaque frames to an opaque background even when the
-// next frame is transparent. Give every animated frame a transparent index.
 fn reserve_clear_color(frame: &mut gif::Frame<'_>) {
     let palette = frame
         .palette
@@ -400,8 +371,6 @@ fn reserve_clear_color(frame: &mut gif::Frame<'_>) {
         return;
     }
 
-    // A full palette needs one free slot. Remap the least-used entry to
-    // its nearest RGB neighbor while keeping those pixels opaque.
     let mut counts = [0usize; 256];
     for &i in frame.buffer.iter() {
         counts[i as usize] += 1;
@@ -427,173 +396,4 @@ fn reserve_clear_color(frame: &mut gif::Frame<'_>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pixelforge_engine::{Command, Edit, Rgba};
-    use std::io::Cursor;
-
-    const A: Rgba = [248, 64, 112, 255];
-    const B: Rgba = [10, 80, 120, 128];
-    const C: Rgba = [136, 20, 5, 127];
-    const T: Rgba = [0; 4];
-
-    fn animation() -> Result<Editor> {
-        let mut editor = Editor::new(Cel::new(2, 2, Point::default())?);
-        for (index, (x, y, color, ms)) in [(0, 0, A, 56), (1, 0, B, 56), (0, 1, C, 118)]
-            .into_iter()
-            .enumerate()
-        {
-            if index != 0 {
-                editor.edit(&Edit::AddFrame)?;
-            }
-            let point = Point::new(x, y);
-            editor.apply(&[Command::Line {
-                from: point,
-                to: point,
-                color,
-            }])?;
-            editor.edit(&Edit::SetDuration(ms))?;
-        }
-        editor.select_frame(1)?;
-        Ok(editor)
-    }
-
-    #[test]
-    fn png_exports_the_active_visible_composite() -> Result<()> {
-        let mut editor = animation()?;
-        editor.edit(&Edit::AddLayer)?;
-        editor.apply(&[Command::Fill {
-            at: Point::default(),
-            color: A,
-            tolerance: 0,
-        }])?;
-        editor.edit(&Edit::SetVisible(false))?;
-        let mut bytes = vec![];
-        export_png(&editor, &mut bytes)?;
-        let loaded = import_png(Cursor::new(&bytes))?;
-        assert_eq!(loaded.frame_count(), 1);
-        assert_eq!(loaded.layers().len(), 1);
-        assert_eq!(loaded.cel().pixels(), &[T, B, T, T]);
-        assert!(import_png(Cursor::new(&bytes[..bytes.len() - 12])).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn png_expands_indexed_transparency_and_grayscale() -> Result<()> {
-        let mut bytes = vec![];
-        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
-        encoder.set_color(png::ColorType::Indexed);
-        encoder.set_depth(png::BitDepth::One);
-        encoder.set_palette(&[1, 2, 3, 10, 80, 120]);
-        encoder.set_trns(&[0, 128]);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&[0b0100_0000])?;
-        writer.finish()?;
-        let editor = import_png(Cursor::new(bytes))?;
-        assert_eq!(editor.cel().pixels(), &[[1, 2, 3, 0], B]);
-
-        let mut bytes = vec![];
-        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
-        encoder.set_color(png::ColorType::Grayscale);
-        encoder.set_depth(png::BitDepth::Sixteen);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&[117, 39])?;
-        writer.finish()?;
-        let editor = import_png(Cursor::new(bytes))?;
-        assert_eq!(editor.cel().pixels(), &[[117, 117, 117, 255]]);
-        Ok(())
-    }
-
-    #[test]
-    fn png_rejects_oversized_and_animated_sources() -> Result<()> {
-        let mut bytes = vec![];
-        let writer = png::Encoder::new(&mut bytes, 4097, 4096).write_header()?;
-        drop(writer);
-        assert!(
-            import_png(Cursor::new(bytes))
-                .unwrap_err()
-                .to_string()
-                .contains("pixel limit")
-        );
-
-        let mut bytes = vec![];
-        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
-        encoder.set_animated(1, 0)?;
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&[45])?;
-        writer.finish()?;
-        assert!(import_png(Cursor::new(bytes)).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn sheet_wraps_and_pads_the_final_row() -> Result<()> {
-        let editor = animation()?;
-        let mut bytes = vec![];
-        assert!(export_sheet(&editor, 0, &mut bytes).is_err());
-        assert!(export_sheet(&editor, usize::MAX, &mut bytes).is_err());
-        assert!(bytes.is_empty());
-        export_sheet(&editor, 2, &mut bytes)?;
-        let sheet = import_png(Cursor::new(bytes))?;
-        assert_eq!(sheet.canvas_size(), [4, 4]);
-        assert_eq!(
-            sheet.cel().pixels(),
-            &[A, T, T, B, T, T, T, T, T, T, T, T, C, T, T, T]
-        );
-        assert_eq!(editor.active_frame(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn gif_converts_alpha_and_rounds_cumulative_delays() -> Result<()> {
-        let editor = animation()?;
-        let mut bytes = vec![];
-        export_gif(&editor, &mut bytes)?;
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let mut gif = options.read_info(&bytes[..])?;
-        assert_eq!(gif.repeat(), gif::Repeat::Infinite);
-        let opaque_b = [10, 80, 120, 255];
-        for (delay, pixels) in [
-            (6, [A, T, T, T]),
-            (5, [T, opaque_b, T, T]),
-            (12, [T, T, T, T]),
-        ] {
-            let frame = gif.read_next_frame()?.unwrap();
-            assert_eq!(frame.delay, delay);
-            assert_eq!(frame.dispose, gif::DisposalMethod::Background);
-            assert_eq!(&*frame.buffer, pixels.as_flattened());
-        }
-        assert!(gif.read_next_frame()?.is_none());
-        assert_eq!(editor.active_frame(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn gif_clears_fully_opaque_frames_before_transparent_ones() -> Result<()> {
-        for width in [2, 256] {
-            let pixels = (0..width).map(|i| [i as u8, 30, 50, 255]).collect();
-            let mut editor = Editor::new(Cel::from_pixels(width, 1, Point::default(), pixels)?);
-            editor.edit(&Edit::AddFrame)?;
-            let mut bytes = vec![];
-            export_gif(&editor, &mut bytes)?;
-            let mut gif = gif::Decoder::new(&bytes[..])?;
-            let first = gif.read_next_frame()?.unwrap();
-            assert_eq!(first.dispose, gif::DisposalMethod::Background);
-            let clear = first.transparent.expect("clear to transparent after frame");
-            assert!(!first.buffer.contains(&clear));
-            let second = gif.read_next_frame()?.unwrap();
-            assert!(second.buffer.iter().all(|&i| Some(i) == second.transparent));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn gif_rejects_unrepresentable_dimensions_before_writing() -> Result<()> {
-        let editor = Editor::new(Cel::new(65_536, 1, Point::default())?);
-        let mut bytes = vec![];
-        assert!(export_gif(&editor, &mut bytes).is_err());
-        assert!(bytes.is_empty());
-        Ok(())
-    }
-}
+mod tests;

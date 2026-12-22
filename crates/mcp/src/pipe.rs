@@ -1,5 +1,3 @@
-//! Both local transports feed the same bounded queue on the editor thread.
-//! There is intentionally no request for applying or accepting an edit.
 mod http;
 use crate::{Request, Response};
 pub use http::HttpEndpoint;
@@ -74,12 +72,10 @@ impl Server {
         Self::start_named(&instance_name()?, repaint)
     }
 
-    /// Also expose MCP on a private, ephemeral loopback port for this share.
     pub fn start_with_http(repaint: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
         Self::start_named_with_http(&instance_name()?, repaint)
     }
 
-    /// Start an isolated local instance with both transports.
     pub fn start_named_with_http(
         name: &str,
         repaint: impl Fn() + Send + Sync + 'static,
@@ -91,7 +87,6 @@ impl Server {
         self.http_endpoint.as_ref()
     }
 
-    /// The instance is a local suffix. Supplying a path is an error.
     pub fn start_named(name: &str, repaint: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
         Self::start_inner(name, repaint, false)
     }
@@ -224,12 +219,10 @@ async fn exchange(
         )
     })?;
     write_frame(pipe, &data).await?;
-    // Wait for the client's close before releasing the server's write buffer.
     let _ = pipe.read_u8().await;
     Ok(())
 }
 
-/// Connect to a particular local instance without modifying process settings.
 pub async fn call_named(name: &str, request: Request) -> io::Result<Response> {
     validate_name(name)?;
     let data = encode(&request, REQUEST_LIMIT)?;
@@ -252,8 +245,6 @@ fn encode(message: &impl serde::Serialize, limit: usize) -> io::Result<Vec<u8>> 
     Ok(data)
 }
 
-// A Windows overlapped write can outlive the task if the peer stops reading.
-// Keep each write smaller than the pipe buffer, acknowledging chunks as read.
 async fn write_frame(
     pipe: &mut (impl AsyncRead + AsyncWrite + Unpin),
     data: &[u8],

@@ -1,4 +1,3 @@
-//! Download and stage updates without touching the running application.
 use super::{Channel, Release, platform};
 use eframe::egui::{self, Ui};
 use sha2::{Digest, Sha256};
@@ -52,7 +51,6 @@ impl Destination {
                 } else {
                     "PixelForge Development"
                 };
-                // The MSI keeps each edition in the Program Files directory for this architecture.
                 if !matches!(
                     directory.file_name().and_then(|n| n.to_str()),
                     Some("PixelForge" | "PixelForge Development")
@@ -233,8 +231,6 @@ struct Prepared {
     payload: PathBuf,
 }
 
-// Windows canonicalize returns verbatim paths. PowerShell 5.1's path cmdlets
-// need drive/UNC paths even though Rust's file APIs accept the verbatim form.
 fn helper_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
@@ -458,7 +454,6 @@ impl Prepared {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        // The helper now owns cleanup and waits for this app to exit before applying anything.
         let _ = self.workspace.take().expect("prepared workspace").keep();
         Ok(())
     }

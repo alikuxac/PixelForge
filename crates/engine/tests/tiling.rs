@@ -22,7 +22,6 @@ fn dot(at: Point, color: Rgba) -> Command {
 #[test]
 fn tiled_line_wraps_across_the_right_edge() {
     let mut editor = blank(4, 4);
-    // A horizontal line from x=2 to x=5 crosses the right edge at x=4.
     editor
         .edit(&Edit::DrawTiled(vec![Command::Line {
             from: Point::new(2, 1),
@@ -69,7 +68,6 @@ fn tiled_line_wraps_around_a_corner() {
 #[test]
 fn tiled_fill_spreads_across_edges() {
     let mut editor = blank(4, 4);
-    // Fill the whole canvas from a seed, then a tiled fill of one color.
     editor
         .apply(&[Command::Rectangle {
             from: Point::new(0, 0),
@@ -95,14 +93,12 @@ fn tiled_fill_spreads_across_edges() {
 #[test]
 fn tiled_draw_keeps_off_canvas_cel_pixels_untouched() {
     let mut editor = blank(4, 4);
-    // Move the cel left so it has off-canvas pixels, then draw a wrapped dot.
     editor.apply(&[dot(Point::new(0, 0), RED)]).unwrap();
     editor.edit(&Edit::MovePixels(Point::new(-2, 0))).unwrap();
     let before = editor.cel().clone();
     editor
         .edit(&Edit::DrawTiled(vec![dot(Point::new(3, 3), BLUE)]))
         .unwrap();
-    // The canvas pixel changed, and the off-canvas pixel at (-2, 0) is intact.
     assert_eq!(editor.cel().get(Point::new(3, 3)), Some(BLUE));
     assert_eq!(
         editor.cel().get(Point::new(-2, 0)),
@@ -125,7 +121,6 @@ fn tiled_draw_respects_selection_and_layer_state() {
             color: RED,
         }]))
         .unwrap();
-    // Wrapped pixels at x=0,1 are inside the selection; x=2,3 are not.
     assert_eq!(editor.cel().get(Point::new(0, 0)), Some(RED));
     assert_eq!(editor.cel().get(Point::new(1, 0)), Some(RED));
     assert_eq!(editor.cel().get(Point::new(2, 0)), Some(CLEAR));
@@ -170,7 +165,6 @@ fn copy_region_duplicates_pixels_and_reads_before_writing() {
         .unwrap();
     assert_eq!(editor.cel().get(Point::new(2, 2)), Some(RED));
     assert_eq!(editor.cel().get(Point::new(3, 2)), Some(BLUE));
-    // The source is untouched.
     assert_eq!(editor.cel().get(Point::new(0, 0)), Some(RED));
 }
 
@@ -192,8 +186,6 @@ fn copy_region_overlapping_itself_behaves_like_a_snapshot() {
             height: 1,
         })
         .unwrap();
-    // Reading the source first means (1,0) keeps BLUE instead of being
-    // overwritten before it is read.
     assert_eq!(editor.cel().get(Point::new(1, 0)), Some(RED));
     assert_eq!(editor.cel().get(Point::new(2, 0)), Some(BLUE));
 }
@@ -237,7 +229,6 @@ fn set_selection_edit_changes_the_mask_without_touching_pixels() {
     assert_eq!(editor.selection(), Some(&mask));
     assert_eq!(editor.composite(), before);
     assert_eq!(editor.revision(), revision + 1);
-    // Undo restores the previous (absent) selection.
     assert!(editor.undo());
     assert!(editor.selection().is_none());
 }

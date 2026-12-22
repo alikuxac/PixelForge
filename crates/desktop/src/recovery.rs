@@ -1,5 +1,3 @@
-//! Only the UI thread publishes or clears a draft. A worker may finish after a
-//! save, undo or document change, but its temporary file cannot resurrect it.
 use crate::{Dialog, PixelForgeApp};
 use eframe::egui;
 use pixelforge_engine::{Editor, Project, Rgba};
@@ -38,7 +36,6 @@ pub(super) fn directory() -> io::Result<PathBuf> {
 
 pub(super) struct Draft {
     path: PathBuf,
-    // Replacing the PXF must not release the lock. The OS releases it on crash.
     _lock: File,
     modified: SystemTime,
 }
@@ -91,7 +88,6 @@ impl Draft {
 }
 
 struct Pending {
-    // Cleared immediately on save/discard, even if this worker is still busy.
     point: Option<SavePoint>,
     job: JoinHandle<Result<NamedTempFile>>,
 }
@@ -127,7 +123,6 @@ impl Recovery {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             if Draft::managed_name(&entry.path()) {
-                // A running editor can discard its file while we enumerate.
                 match entry.metadata() {
                     Ok(meta) if meta.is_file() => candidates.push((meta.modified()?, entry.path())),
                     Ok(_) => (),
@@ -153,22 +148,19 @@ impl Recovery {
     fn prompt(&mut self) -> Option<Dialog> {
         while let Some((modified, path)) = self.candidates.pop() {
             match Draft::claim(path) {
-                Ok(Some(mut draft)) => {
-                    // Another editor may already have discarded it since the scan.
-                    match fs::symlink_metadata(&draft.path) {
-                        Ok(meta) if meta.is_file() => {
-                            draft.modified = modified;
-                            return Some(Dialog::Recover(draft));
-                        }
-                        Ok(_) => (),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                            let _ = fs::remove_file(draft.path.with_extension("lock"));
-                        }
-                        Err(error) => {
-                            self.warning = Some(format!("Could not check a recovery file. {error}"))
-                        }
+                Ok(Some(mut draft)) => match fs::symlink_metadata(&draft.path) {
+                    Ok(meta) if meta.is_file() => {
+                        draft.modified = modified;
+                        return Some(Dialog::Recover(draft));
                     }
-                }
+                    Ok(_) => (),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        let _ = fs::remove_file(draft.path.with_extension("lock"));
+                    }
+                    Err(error) => {
+                        self.warning = Some(format!("Could not check a recovery file. {error}"))
+                    }
+                },
                 Ok(None) => (),
                 Err(error) => {
                     self.warning = Some(format!("Could not check a recovery file. {error}"))
@@ -241,7 +233,6 @@ impl Recovery {
             ctx.request_repaint_after(due - now);
             return Ok(());
         }
-        // Snapshot only when due. The immutable cel buffers remain shared.
         let project = editor.project();
         let palette = palette.to_vec();
         let dir = self.dir.clone();
@@ -292,7 +283,6 @@ impl PixelForgeApp {
         if !fs::symlink_metadata(path)?.is_file() {
             return Err(io::Error::other("Choose a regular recovery file"));
         }
-        // A file picker can supply different casing or an 8.3 alias on Windows.
         let path = path.canonicalize()?;
         if !Draft::managed_name(&path) {
             return Ok(None);

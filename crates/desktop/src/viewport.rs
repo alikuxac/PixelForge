@@ -13,8 +13,6 @@ struct CanvasKey {
     onion: bool,
 }
 
-// The adjacent composites are display-only. Reuse their tinted backdrop
-// throughout a stroke, even while the active preview changes for each sample.
 fn onion_backdrop(editor: &Editor) -> Vec<Rgba> {
     let [width, height] = editor.canvas_size();
     let mut pixels = vec![[0; 4]; width as usize * height as usize];
@@ -41,8 +39,6 @@ fn onion_backdrop(editor: &Editor) -> Vec<Rgba> {
     pixels
 }
 
-/// A display-only image imported for tracing. It is never part of the document,
-/// never saved, and never affects undo or the dirty flag.
 pub struct Reference {
     pub cel: Cel,
     pub name: String,
@@ -55,11 +51,8 @@ pub struct Viewport {
     pub zoom: u32,
     pub fit: bool,
     pub grid: bool,
-    /// Repeat the canvas around itself and wrap pointer input across edges.
     pub tile: bool,
-    /// Document-space x positions of vertical guides.
     pub guides_x: Vec<i32>,
-    /// Document-space y positions of horizontal guides.
     pub guides_y: Vec<i32>,
     pub hover: Option<Point>,
     pan: Vec2,
@@ -158,9 +151,6 @@ impl Viewport {
     }
 }
 
-/// Draw the tracing reference behind the artwork, fitted inside the canvas
-/// rectangle and centred, with the user's opacity. Nearest-neighbor scaling
-/// keeps pixel art crisp.
 fn paint_reference(ui: &egui::Ui, reference: &mut Option<Reference>, transform: CanvasTransform) {
     let Some(reference) = reference.as_mut() else {
         return;
@@ -211,7 +201,6 @@ fn paint_reference(ui: &egui::Ui, reference: &mut Option<Reference>, transform: 
         .image(texture.id(), dest, uv, tint);
 }
 
-/// Dim everything outside the crop rectangle and outline the kept pixels.
 fn paint_guides(ui: &egui::Ui, transform: CanvasTransform, xs: &[i32], ys: &[i32]) {
     let canvas = transform.rect;
     let clip = canvas
@@ -277,8 +266,6 @@ fn paint_crop(ui: &egui::Ui, transform: CanvasTransform, region: CropRegion) {
 }
 
 impl PixelForgeApp {
-    /// The polygon so far plus the hover point, as a mask the viewport can
-    /// paint while the artist is still clicking vertices.
     fn polygon_marquee(&self) -> Option<Selection> {
         let draft = self.polygon.as_ref()?;
         let mut points = draft.points.clone();
@@ -290,8 +277,6 @@ impl PixelForgeApp {
         Selection::lasso(&points).ok()
     }
 
-    /// Map a pointer position to a document pixel, wrapping across canvas
-    /// edges while tiling is on.
     fn document_point(&self, transform: &CanvasTransform, pos: Pos2) -> Option<Point> {
         if self.view.tile {
             transform.pointer_to_document_wrapped(pos)
@@ -305,8 +290,6 @@ impl PixelForgeApp {
         let dpi = ctx.pixels_per_point();
         let size = self.size;
         let mut transform = self.view.transform(viewport, size, dpi);
-        // A release over a modal must neither finish a pending stroke nor
-        // leave the viewport stuck in pan mode.
         if blocked {
             self.gesture = None;
             self.view.panning = None;
@@ -329,7 +312,6 @@ impl PixelForgeApp {
             }
         }
         let space = ctx.input(|i| i.key_down(egui::Key::Space)) && !ctx.wants_keyboard_input();
-        // Process every sample in order, including clicks that begin and end in one frame.
         let events = ctx.input(|i| i.events.clone());
         for event in events {
             match event {
@@ -424,7 +406,6 @@ impl PixelForgeApp {
                 let (viewport, _) =
                     ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
                 let transform = self.canvas_input(ui, viewport, blocked);
-                // A quiet dot pattern distinguishes the pasteboard from transparent pixels.
                 let mut dots = egui::Mesh::default();
                 let step = 20.;
                 let dot = Vec2::splat(1.5);
@@ -534,82 +515,4 @@ impl PixelForgeApp {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pixelforge_engine::Command;
-
-    fn animation() -> PixelForgeApp {
-        let mut app = PixelForgeApp::new([3, 1]);
-        for x in 0..3 {
-            if x > 0 {
-                app.editor.edit(&Edit::AddFrame).unwrap();
-            }
-            let p = Point::new(x, 0);
-            app.editor
-                .apply(&[Command::Line {
-                    from: p,
-                    to: p,
-                    color: [255; 4],
-                }])
-                .unwrap();
-        }
-        app.editor.select_frame(1).unwrap();
-        app.timeline.onion = true;
-        app
-    }
-
-    fn display(app: &mut PixelForgeApp, ctx: &egui::Context) -> Vec<Rgba> {
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.canvas(ctx, false));
-        app.view.rendered.as_ref().unwrap().0.pixels().to_vec()
-    }
-
-    #[test]
-    fn adjacent_frames_are_tinted_behind_the_preview_and_never_wrap() {
-        let ctx = egui::Context::default();
-        let mut app = animation();
-        let project = app.editor.project();
-        let revision = app.editor.revision();
-        let middle = display(&mut app, &ctx);
-        assert!(middle[0][0] > middle[0][1] && middle[0][3] == 96);
-        assert!(middle[2][1] > middle[2][0] && middle[2][3] == 96);
-        assert_eq!(middle[1], [255; 4]);
-
-        app.colors.set(0, [13, 28, 178, 128]);
-        app.begin(PointerButton::Primary, Point::default());
-        let preview = display(&mut app, &ctx);
-        assert_eq!(preview[0], source_over(middle[0], app.colors.get(0), 255));
-        assert_eq!(preview[2], middle[2]);
-        app.gesture = None;
-        assert_eq!(display(&mut app, &ctx), middle);
-        assert_eq!(app.editor.project(), project);
-
-        app.editor.select_frame(0).unwrap();
-        let first = display(&mut app, &ctx);
-        assert_eq!(first, [[255; 4], middle[2], [0; 4]]);
-        app.editor.select_frame(2).unwrap();
-        let last = display(&mut app, &ctx);
-        assert_eq!(last, [[0; 4], middle[0], [255; 4]]);
-        assert_eq!(app.editor.revision(), revision);
-    }
-
-    #[test]
-    fn playback_and_edits_refresh_cached_onion_skins() {
-        let ctx = egui::Context::default();
-        let mut app = animation();
-        let middle = display(&mut app, &ctx);
-        app.timeline.onion = false;
-        assert_eq!(display(&mut app, &ctx), app.editor.composite().pixels());
-        app.timeline.onion = true;
-        assert_eq!(display(&mut app, &ctx), middle);
-        app.toggle_playback();
-        assert!(app.timeline.playing());
-        assert_eq!(display(&mut app, &ctx), app.editor.composite().pixels());
-        app.timeline.stop();
-        app.editor.select_frame(1).unwrap();
-        assert_eq!(display(&mut app, &ctx), middle);
-        app.editor.edit(&Edit::SetVisible(false)).unwrap();
-        assert_eq!(display(&mut app, &ctx), [[0; 4]; 3]);
-        assert!(app.editor.undo());
-        assert_eq!(display(&mut app, &ctx), middle);
-    }
-}
+mod tests;

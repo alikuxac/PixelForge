@@ -49,11 +49,8 @@ pub const TOOLS: [(Tool, &str, Key); 19] = [
     (Tool::PaintSelect, "Paint select", Key::J),
 ];
 
-/// Upper bound on lasso path points, so a long drag stays cheap to fill.
 const MAX_LASSO_POINTS: usize = 4096;
 
-/// A curve waiting for its control point. The chord is fixed; the pointer
-/// bends it and the next click commits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CurveDraft {
     pub from: Point,
@@ -72,14 +69,11 @@ impl CurveDraft {
     }
 }
 
-/// A polygon being built click by click. Closing it turns the points into a
-/// lasso mask.
 pub struct PolygonDraft {
     pub points: Vec<Point>,
     pub preview: Option<Point>,
 }
 
-/// An inclusive document-space rectangle the canvas will shrink to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CropRegion {
     pub origin: Point,
@@ -88,7 +82,6 @@ pub struct CropRegion {
 }
 
 impl CropRegion {
-    /// Includes both endpoints in any drag direction.
     pub fn from_corners(from: Point, to: Point) -> Self {
         let origin = Point::new(from.x.min(to.x), from.y.min(to.y));
         Self {
@@ -112,7 +105,6 @@ impl Tool {
     }
 }
 
-/// Freeze the tool and color until the initiating button is released.
 pub struct Gesture {
     pub button: PointerButton,
     pub tool: Tool,
@@ -120,18 +112,13 @@ pub struct Gesture {
     anchor: Point,
     current: Point,
     color: Rgba,
-    /// The other mouse button's color, used as the gradient end stop.
     color2: Rgba,
     last: Option<Point>,
     stroke: Vec<Command>,
     path: Vec<Point>,
-    /// Square brush side for pencil and eraser strokes.
     brush_size: u32,
-    /// Color tolerance frozen for a bucket fill.
     tolerance: u8,
-    /// When set, drawing commands wrap across canvas edges.
     tile: bool,
-    /// Mask painted so far by the paint-select tool.
     paint: Option<Selection>,
 }
 
@@ -144,8 +131,6 @@ impl Gesture {
                 && self.stroke.len() <= MAX_COMMANDS_PER_BATCH
             {
                 let (from, to) = (self.last.unwrap_or(point), point);
-                // A 1 px brush stays a plain line so single-pixel strokes keep
-                // the existing Bresenham path and history size.
                 self.stroke.push(if self.brush_size <= 1 {
                     Command::Line {
                         from,
@@ -177,7 +162,6 @@ impl Gesture {
                 }
             }
         }
-        // Leaving the canvas ends just this freehand segment.
         self.last = point;
     }
 
@@ -187,7 +171,6 @@ impl Gesture {
                 Some(Selection::rectangle(self.anchor, self.current).expect("canvas bounds"))
             }
             Tool::EllipseSelect => Selection::ellipse(self.anchor, self.current).ok(),
-            // A click or a two-point drag has no area to fill.
             Tool::Lasso => Selection::lasso(&self.path).ok(),
             Tool::PaintSelect => self.paint.clone(),
             _ => None,
@@ -276,7 +259,6 @@ fn mirror(mut commands: Vec<Command>, size: [u32; 2], axes: [bool; 2]) -> Vec<Co
                 return commands;
             }
             match commands[index] {
-                // Reflect the raster itself so Bresenham tie pixels stay symmetric.
                 Command::Line { from, to, color } => line_points(from, to, |p| {
                     let at = reflect(p);
                     commands.push(Command::Line {
@@ -285,8 +267,6 @@ fn mirror(mut commands: Vec<Command>, size: [u32; 2], axes: [bool; 2]) -> Vec<Co
                         color,
                     });
                 }),
-                // Mirror the stamp as a whole so a wide brush keeps its shape on
-                // the far side instead of being reflected pixel by pixel.
                 Command::Brush {
                     from,
                     to,
@@ -329,8 +309,6 @@ fn mirror(mut commands: Vec<Command>, size: [u32; 2], axes: [bool; 2]) -> Vec<Co
                     color,
                     tolerance,
                 }),
-                // A gradient mirrors its two stops so the ramp direction flips
-                // with the axis instead of staying fixed.
                 Command::Gradient {
                     from,
                     to,
@@ -344,7 +322,6 @@ fn mirror(mut commands: Vec<Command>, size: [u32; 2], axes: [bool; 2]) -> Vec<Co
                     end,
                     dither,
                 }),
-                // Mirror all three points so the bend flips with the axis.
                 Command::Curve {
                     from,
                     to,
@@ -407,8 +384,6 @@ impl Document {
             Tool::Text => {
                 return;
             }
-            // Crop resizes the canvas for every layer, so it ignores the active
-            // layer's lock or visibility.
             Tool::Select
             | Tool::EllipseSelect
             | Tool::Lasso

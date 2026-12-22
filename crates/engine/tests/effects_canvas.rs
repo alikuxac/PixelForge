@@ -28,7 +28,6 @@ fn invert_swaps_channels_and_keeps_alpha() {
         editor.cel().get(Point::new(0, 0)),
         Some([245, 235, 225, 128])
     );
-    // A fully transparent pixel keeps its hidden bytes untouched.
     assert_eq!(editor.cel().get(Point::new(1, 0)), Some(CLEAR));
 }
 
@@ -189,7 +188,6 @@ fn resize_canvas_keeps_artwork_anchored_and_does_not_scale() {
         .unwrap();
     assert_eq!(editor.canvas_size(), [6, 6]);
     assert_eq!(editor.cel().get(Point::new(1, 1)), Some(RED));
-    // The cel keeps its original 4x4 extent; the new canvas area is empty.
     assert_eq!(editor.cel().get(Point::new(5, 5)), None);
 }
 
@@ -222,7 +220,6 @@ fn resize_canvas_can_shrink_and_drops_pixels_outside() {
         .unwrap();
     assert_eq!(editor.canvas_size(), [2, 2]);
     assert_eq!(editor.cel().get(Point::new(0, 0)), Some(RED));
-    // Off-canvas pixels stay in the cel; the canvas is what shrank.
     assert_eq!(editor.cel().get(Point::new(3, 3)), Some(BLUE));
 }
 
@@ -294,9 +291,7 @@ fn curve_bends_toward_its_control_point_and_hits_both_ends() {
     let cel = editor.cel();
     assert_eq!(cel.get(Point::new(0, 8)), Some(RED));
     assert_eq!(cel.get(Point::new(8, 8)), Some(RED));
-    // The midpoint of a quadratic with the control at y=0 sits near y=4.
     assert_eq!(cel.get(Point::new(4, 4)), Some(RED));
-    // A straight chord would have painted (4, 8); the bend must not.
     assert_ne!(cel.get(Point::new(4, 8)), Some(RED));
 }
 
@@ -350,7 +345,6 @@ fn a_brush_selection_stamps_a_square_along_the_drag() {
         }
     }
     assert!(!mask.contains(Point::new(0, 2)));
-    // Size 1 is the plain line.
     let thin = Selection::brush(Point::new(0, 0), Point::new(2, 2), 1).unwrap();
     assert_eq!(thin.bounds(), (Point::new(0, 0), Point::new(2, 2)));
     assert!(thin.contains(Point::new(1, 1)));

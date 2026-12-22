@@ -1,5 +1,3 @@
-//! PXF v1 stores a JSON manifest and straight RGBA8 cels in frame order,
-//! bottom layer first. No path names come from the manifest.
 use crate::{Result, read_entry};
 use anyhow::{Context, ensure};
 use pixelforge_engine::{
@@ -37,13 +35,11 @@ struct Manifest {
 #[derive(Serialize, Deserialize)]
 struct LayerMeta {
     name: String,
-    // Files written before blend modes existed have no such field.
     #[serde(default)]
     blend_mode: BlendMode,
     visible: bool,
     locked: bool,
     opacity: u8,
-    // Files written before clipping masks existed have no such field.
     #[serde(default)]
     clipped: bool,
 }
@@ -192,7 +188,6 @@ pub fn load_pxf(reader: impl Read + Seek) -> Result<NativeProject> {
             cels,
         });
     }
-    // Reading to EOF also triggers ZIP CRC validation.
     ensure!(raw.read(&mut [0])? == 0, "Unexpected trailing pixels");
     let project = Project {
         width: meta.width,

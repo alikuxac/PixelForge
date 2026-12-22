@@ -146,7 +146,6 @@ impl Profiles {
         }
     }
 
-    // OpenCode and Kilo use keyed maps. Pi uses model objects with an id field.
     fn model(&mut self, id: &str, key: Option<&str>, provider: &Value, item: &Value) {
         if provider["disabled"] == true
             || item["disabled"] == true
@@ -190,8 +189,6 @@ impl Profiles {
             return;
         }
         let provider = root["providers"].get(id).unwrap_or(&root["provider"][id]);
-        // Active references must inherit per-model protocol and disabled flags,
-        // including when a provider declares its models as an array.
         let models = &provider["models"];
         let item = if let Some(items) = models.as_array() {
             items
@@ -216,8 +213,6 @@ impl Profiles {
                 "apiModelId",
             ],
         );
-        // An explicit invalid model or nonempty list must never fall back to
-        // discovery. Only a missing model and literal URL allow that path.
         if model.is_none()
             && (endpoint(value).is_none()
                 || !match value.get("models") {
@@ -238,7 +233,6 @@ impl Profiles {
     }
 
     fn codex(&mut self, root: &Value) {
-        // Preview only the selected profile. The CLI resolves actual runtime defaults.
         let selected = root["profile"]
             .as_str()
             .map(|p| &root["profiles"][p])
@@ -288,7 +282,6 @@ pub(super) fn profiles(root: &Value, name: &str, directory: &str) -> Vec<Profile
         );
         return result.0;
     }
-    // Prioritize the active model and keep slash-separated upstream IDs intact.
     let map = root["providers"]
         .as_object()
         .or_else(|| root["provider"].as_object());
@@ -344,13 +337,11 @@ pub(super) fn profiles(root: &Value, name: &str, directory: &str) -> Vec<Profile
             }
         }
     }
-    // Legacy Kilo exports use profile names as keys, never as provider IDs.
     if let Some(configs) = root["apiConfigs"].as_object() {
         for record in configs.values() {
             result.generic(record);
         }
     }
-    // Continue and manually selected lists of simple provider records.
     if let Some(models) = root["models"].as_array().or_else(|| root.as_array()) {
         for item in models {
             result.generic(item);

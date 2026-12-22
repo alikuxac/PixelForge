@@ -1,5 +1,3 @@
-//! Portable, lossless projects and interchange formats. No editor UI or history is serialized.
-
 use anyhow::{Context, ensure};
 use pixelforge_engine::Editor;
 use std::fs::File;
@@ -27,7 +25,6 @@ pub struct Import {
     pub warnings: Vec<String>,
 }
 
-/// Only replace an existing destination after all encoding, flushing and syncing succeeds.
 pub fn write_atomic(
     path: &Path,
     encode: impl FnOnce(&mut BufWriter<&mut File>) -> Result<()>,
@@ -44,7 +41,6 @@ pub fn write_atomic(
     Ok(())
 }
 
-// Enforce the limit on the actual decompressed bytes as well as the ZIP directory.
 fn read_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,

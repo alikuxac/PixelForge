@@ -215,8 +215,6 @@ fn splitting_draws_and_interleaving_edits_does_not_reset_the_budget() {
 
 #[test]
 fn a_proposal_that_cannot_fit_in_history_never_reaches_review() {
-    // Two distinct 64 MiB frame buffers plus timeline metadata exceed the
-    // history budget while remaining well within the document limit.
     let mut project = blank().project();
     project.width = 4096;
     project.height = 4096;

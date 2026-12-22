@@ -228,7 +228,6 @@ fn preferences_round_trip_without_making_a_network_request() {
     let mut updates = Updates::default();
     updates.load_from(path.clone());
     for channel in [Channel::Stable, Channel::Beta, Channel::Stable] {
-        // Force a change even when the installed channel equals the first choice.
         updates.channel = if channel == Channel::Beta {
             Channel::Stable
         } else {
@@ -354,8 +353,6 @@ fn desktop_menu_starts_at_file_and_edit_actions_work_at_minimum_size() {
     click(&mut app, &ctx, size, pos);
     frame(&mut app, &ctx, size, vec![]);
     let output = frame(&mut app, &ctx, size, vec![]);
-    // "Select all" also labels a button in the selection panel, which the open
-    // popup covers. The menu item is painted last, so take the last match.
     let pos = output
         .shapes
         .iter()

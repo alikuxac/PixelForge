@@ -35,7 +35,6 @@ fn brightness_pushes_channels_to_the_ends() {
         adjust_brightness_contrast([10, 120, 200, 255], -100, 0),
         [0, 0, 0, 255]
     );
-    // Half brightness lifts a 100 by 127.5 -> 228.
     assert_eq!(
         adjust_brightness_contrast([100, 100, 100, 255], 50, 0),
         [228, 228, 228, 255]
@@ -44,12 +43,10 @@ fn brightness_pushes_channels_to_the_ends() {
 
 #[test]
 fn contrast_pivots_around_mid_grey() {
-    // Full contrast splits channels at mid grey.
     assert_eq!(
         adjust_brightness_contrast([127, 128, 200, 255], 0, 100),
         [0, 255, 255, 255]
     );
-    // Full negative contrast flattens everything to mid grey.
     assert_eq!(
         adjust_brightness_contrast([0, 128, 255, 255], 0, -100),
         [128, 128, 128, 255]
@@ -68,7 +65,6 @@ fn color_balance_shifts_each_channel_independently() {
         adjust_color_balance([100, 100, 100, 255], 100, 0, -100),
         [255, 100, 0, 255]
     );
-    // 10% of 255 is 25.5, rounded to 26.
     assert_eq!(
         adjust_color_balance([100, 100, 100, 255], 10, -10, 0),
         [126, 74, 100, 255]

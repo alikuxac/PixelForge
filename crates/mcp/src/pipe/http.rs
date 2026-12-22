@@ -1,4 +1,3 @@
-//! Stateless Streamable HTTP. Only the editor owns a sharing session.
 use super::{DEADLINE, Editor, MAX_CLIENTS, REQUEST_LIMIT, RESPONSE_LIMIT};
 use crate::bridge::Bridge;
 use http_body_util::{BodyExt, Empty, combinators::BoxBody};
@@ -20,7 +19,6 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 #[cfg(test)]
 mod tests;
 
-/// Valid only until the editor stops this share. Never put the token in the URL.
 #[derive(Clone)]
 pub struct HttpEndpoint {
     pub url: String,
@@ -34,7 +32,6 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    /// Fixed default HTTP port for the Streamable HTTP MCP listener.
     const DEFAULT_PORT: u16 = 4417;
 
     pub(super) async fn bind() -> io::Result<Self> {
@@ -110,7 +107,6 @@ async fn handle(
     service: Arc<StreamableHttpService<Bridge, NeverSessionManager>>,
     token: Arc<str>,
 ) -> Result<HttpResponse, Infallible> {
-    // Check Origin even on unauthenticated requests, including browser preflights.
     let mut origins = request.headers().get_all(ORIGIN).iter();
     if let Some(origin) = origins.next()
         && (origins.next().is_some()
@@ -126,7 +122,6 @@ async fn handle(
         return Ok(empty(StatusCode::NOT_FOUND));
     }
     let headers = request.headers_mut();
-    // Reject ambiguous headers before handing off to the SDK's host validation.
     if [HOST, AUTHORIZATION]
         .iter()
         .any(|key| headers.get_all(key).iter().nth(1).is_some())

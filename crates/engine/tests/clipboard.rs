@@ -45,7 +45,6 @@ fn copy_lifts_only_the_selected_pixels() {
     assert_eq!((patch.width(), patch.height()), (2, 2));
     assert_eq!(patch.mask(), &[true, true, true, true]);
     assert_eq!(patch.pixels(), &[RED, CLEAR, CLEAR, BLUE]);
-    // Copying never touches the document.
     assert_eq!(editor.revision(), 2);
 }
 
@@ -78,7 +77,6 @@ fn cut_clears_the_selection_and_paste_puts_it_back() {
 
     assert!(editor.edit(&Edit::ClearSelectionPixels).unwrap());
     assert_eq!(editor.composite().get(Point::new(1, 1)), Some(CLEAR));
-    // The selection survives the cut, so paste lands back in place.
     assert!(editor.selection().is_some());
     assert!(editor.edit(&paste(&patch, patch.origin())).unwrap());
     assert_eq!(editor.composite().get(Point::new(1, 1)), Some(RED));
@@ -87,7 +85,6 @@ fn cut_clears_the_selection_and_paste_puts_it_back() {
 #[test]
 fn sparse_wand_selection_pastes_with_its_holes_intact() {
     let mut editor = blank(3, 3);
-    // An L of red pixels: connected, but its 2x2 bounds have a hole.
     editor
         .apply(&[
             dot(Point::new(0, 0), RED),
@@ -105,8 +102,6 @@ fn sparse_wand_selection_pastes_with_its_holes_intact() {
     assert_eq!((patch.width(), patch.height()), (2, 2));
     assert_eq!(patch.mask(), &[true, true, true, false]);
 
-    // Paste onto a green block so the hole is visible in the result.
-    // Deselect first: drawing is clipped to the active selection.
     editor.set_selection(None).unwrap();
     editor
         .apply(&[
@@ -120,7 +115,6 @@ fn sparse_wand_selection_pastes_with_its_holes_intact() {
     assert_eq!(editor.composite().get(Point::new(0, 0)), Some(RED));
     assert_eq!(editor.composite().get(Point::new(1, 0)), Some(RED));
     assert_eq!(editor.composite().get(Point::new(0, 1)), Some(RED));
-    // The hole keeps the green underneath instead of being overwritten.
     assert_eq!(editor.composite().get(Point::new(1, 1)), Some(GREEN));
     assert_eq!(
         editor.selection().unwrap().mask(),
@@ -138,7 +132,6 @@ fn paste_clips_to_the_canvas_and_drops_pixels_off_the_edge() {
 
     editor.edit(&paste(&patch, Point::new(3, 3))).unwrap();
     assert_eq!(editor.composite().get(Point::new(3, 3)), Some(RED));
-    // The second pixel would land at (4, 3), outside the canvas.
     assert_eq!(editor.selection().unwrap().bounds().1, Point::new(3, 3));
     assert_eq!(editor.canvas_size(), [4, 4]);
 }

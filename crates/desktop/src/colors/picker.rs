@@ -6,9 +6,6 @@ use eframe::egui::{
 };
 use pixelforge_engine::Rgba;
 
-// Work directly in sRGB so the gradients match familiar paint-tool HSV values.
-// Keep hue and saturation while dragging through grey or black, and preserve
-// the straight RGB channels even when the pixel is fully transparent.
 #[derive(Clone, Copy)]
 pub(super) struct Picker {
     hue: f32,
@@ -53,7 +50,6 @@ impl Picker {
             let [_, y] = arrows(ui, &hue, false, true);
             self.hue = (self.hue + y / 360.0).clamp(0.0, 1.0);
 
-            // Overlay a transparent-to-black gradient on white-to-hue.
             let mut mesh = Mesh::default();
             gradient(&mut mesh, field, Color32::WHITE, hue_color(self.hue), false);
             gradient(&mut mesh, field, Color32::TRANSPARENT, Color32::BLACK, true);

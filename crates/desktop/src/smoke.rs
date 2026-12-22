@@ -1,10 +1,7 @@
-//! Local release check. No startup recovery scan, network, file dialogs or user data.
 use crate::{Edit, Key, Output, PixelForgeApp, Point, panels};
 use eframe::egui::{Context, Modifiers, PointerButton};
 use pixelforge_formats::Result;
 
-// Exercise the same actions and file paths as the interactive editor. A failed
-// check must return a nonzero process exit code even in an optimized build.
 pub(super) fn offline_edit() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let project = dir.path().join("sprite.pxf");

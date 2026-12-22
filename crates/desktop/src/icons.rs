@@ -1,4 +1,3 @@
-//! Small two-tone glyphs drawn on a 20-point grid at the window's current DPI.
 use crate::{
     Tool,
     panels::{ACCENT, MUTED},
@@ -202,7 +201,6 @@ impl Icon {
                 block(8, 8, 4, 4);
             }
             Tool(T::Gradient) => {
-                // A ramp: three stacked bands and the diagonal handle.
                 for (i, y) in [4, 8, 12, 16].into_iter().enumerate() {
                     let shade = i as i32;
                     line(&[(3, y), (3 + 14 - shade * 3, y)]);
@@ -235,7 +233,6 @@ impl Icon {
                 block(14, 14, 5, 5);
             }
             Tool(T::ColorSelect) => {
-                // A marquee corner with a colour swatch inside it.
                 for n in [3, 9, 15] {
                     line(&[(n, 3), (n + 3, 3)]);
                     line(&[(3, n), (3, n + 3)]);
@@ -384,7 +381,6 @@ impl Icon {
     }
 }
 
-/// An empty label denotes an icon-only action. The tooltip always names the control.
 pub fn action(
     ui: &mut Ui,
     icon: Icon,

@@ -1,6 +1,3 @@
-//! Run with `cargo run --locked --release -p pixelforge-formats --example performance`.
-//! CPU and in-memory codec timings exclude the UI, GPU and filesystem.
-
 use pixelforge_engine::{Cel, Command, Edit, Editor, Point, Rgba};
 use pixelforge_formats::{Result, load_pxf, save_pxf};
 use std::collections::BTreeMap;

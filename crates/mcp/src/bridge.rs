@@ -1,4 +1,3 @@
-//! A single tool contract for the stdio process and the editor's HTTP listener.
 use std::io::ErrorKind;
 
 use crate::{Request, Response, pipe};
@@ -108,8 +107,6 @@ fn tools() -> Vec<Tool> {
 
 fn parse_request(params: CallToolRequestParams) -> Result<Request, ErrorData> {
     let mut args = params.arguments.unwrap_or_default();
-    // Only the MCP tool name may select the IPC variant. Optional integers can be
-    // omitted, but null is outside their advertised schema.
     if args.contains_key("tool") || args.values().any(Value::is_null) {
         return Err(ErrorData::invalid_params(
             "Unexpected tool argument or null value.",
@@ -178,8 +175,6 @@ impl ServerHandler for Bridge {
         params: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // The SDK runs handlers in independent tasks. Drop our reply channel
-        // when the peer goes away, so an abandoned proposal cannot linger.
         let request = parse_request(params)?;
         tokio::select! {
             _ = context.ct.cancelled() => Err(ErrorData::internal_error("Request cancelled", None)),

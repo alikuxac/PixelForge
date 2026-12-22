@@ -281,8 +281,6 @@ fn moveless_and_invalid_transforms_leave_redo_intact() {
 
 #[test]
 fn masked_draw_and_clear_preserve_holes_and_block_disconnected_fill() {
-    // The U-shaped wand is connected via the bottom row. A colored barrier
-    // across that row leaves the two upper arms disconnected for flood fill.
     let source = Cel::from_pixels(
         3,
         3,
@@ -407,7 +405,6 @@ fn blend_modes_change_the_composite_not_just_the_stored_setting() {
         [100, 100, 100, 255]
     );
 
-    // Undo returns to the previous mode and its composite.
     assert!(editor.undo());
     assert_eq!(
         editor.composite().get(ORIGIN).unwrap(),
@@ -424,7 +421,6 @@ fn blend_mode_leaves_transparent_destination_untouched() {
     editor
         .edit(&Edit::SetBlendMode(BlendMode::Multiply))
         .unwrap();
-    // Nothing underneath: a blend mode must not darken against empty space.
     assert_eq!(
         editor.composite().get(ORIGIN).unwrap(),
         [100, 200, 150, 255]
@@ -459,13 +455,11 @@ fn clipped_layer_only_shows_where_the_layer_below_is_opaque() {
             color: BLUE,
         }])
         .unwrap();
-    // Unclipped, the blue layer covers the whole row.
     assert_eq!(editor.composite().get(Point::new(2, 0)), Some(BLUE));
     editor.edit(&Edit::SetClipped(true)).unwrap();
     assert_eq!(editor.composite().get(Point::new(0, 0)), Some(BLUE));
     assert_eq!(editor.composite().get(Point::new(1, 0)), Some(CLEAR));
     assert_eq!(editor.composite().get(Point::new(2, 0)), Some(CLEAR));
-    // The layer's own pixels are untouched by the clip.
     assert_eq!(editor.cel().get(Point::new(2, 0)), Some(BLUE));
 }
 
@@ -484,7 +478,6 @@ fn clipped_layer_follows_a_partially_transparent_base() {
         }])
         .unwrap();
     editor.edit(&Edit::SetClipped(true)).unwrap();
-    // Half-opaque base gives half-opaque blue over it, not full blue.
     let clipped = editor.composite().get(Point::new(0, 0)).unwrap();
     assert_eq!(clipped[3], 192, "half-opaque base plus half-clipped blue");
     assert_ne!(clipped, BLUE);
@@ -497,7 +490,6 @@ fn a_clipped_layer_with_no_base_is_invisible() {
     editor.edit(&Edit::AddLayer).unwrap();
     editor.apply(&[dot(ORIGIN, BLUE)]).unwrap();
     editor.edit(&Edit::SetClipped(true)).unwrap();
-    // Bottom layer cannot clip to anything, so it must not paint.
     assert_eq!(editor.composite().get(ORIGIN), Some(CLEAR));
     assert_eq!(editor.cel().get(ORIGIN), Some(BLUE));
 }

@@ -1,4 +1,3 @@
-//! User-initiated release checks against the editor's GitHub repository.
 use crate::{
     Dialog, PixelForgeApp, TOOLS, icons,
     panels::{ACCENT, MUTED},

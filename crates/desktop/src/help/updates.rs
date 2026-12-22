@@ -1,4 +1,3 @@
-//! Release channels and their platform-specific GitHub downloads.
 use super::{BUILD_COMMIT, CHANNEL, REPOSITORY, VERSION, beta_notice};
 use crate::panels::{ACCENT, MINT};
 use eframe::egui::{self, Ui};
@@ -128,7 +127,6 @@ fn parse_release(data: &Value, channel: Channel, repo: &str) -> Check {
         .flatten()
         .filter_map(|asset| {
             let name = asset["name"].as_str()?;
-            // Only expose uploaded files hosted by the selected repository.
             (asset["state"] == "uploaded"
                 && asset["browser_download_url"].as_str()
                     == Some(format!("{prefix}{name}").as_str()))
@@ -285,7 +283,6 @@ async fn fetch(repo: &str, channel: Channel) -> Check {
             repo,
         );
     }
-    // GitHub lists recent releases first. Skip stable releases and other previews.
     for page in 1..=10 {
         let data = request(&client, channel.endpoint(repo, page), channel).await?;
         if let Some(release) = latest_beta(&data, repo)? {
@@ -358,7 +355,6 @@ impl Updates {
         {
             self.channel = channel;
         }
-        // Load auto-check preference from a sibling file.
         let auto_path = path.with_file_name("update-autocheck");
         self.preferences = Some(path);
         if fs::metadata(&auto_path).is_ok_and(|m| m.len() <= 32)
@@ -369,7 +365,6 @@ impl Updates {
     }
 
     fn reset_check(&mut self) {
-        // Dropping the old receiver prevents a stale source/channel result replacing this one.
         self.pending = None;
         self.result = None;
         self.installer.reset();

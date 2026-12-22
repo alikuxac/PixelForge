@@ -145,7 +145,6 @@ fn a_project_saved_before_blend_modes_still_opens_as_normal() -> Result<()> {
     let editor = Editor::new(Cel::new(2, 2, Point::default())?);
     let mut bytes = Cursor::new(vec![]);
     save_pxf(&editor, &[], &mut bytes)?;
-    // Strip the blend_mode field from the manifest, as an older file would be.
     let mut archive = ZipArchive::new(bytes)?;
     let mut manifest: serde_json::Value = {
         let mut text = String::new();

@@ -1,34 +1,21 @@
-//! Whole-cel image effects. Every effect reads the original pixels and writes
-//! a new buffer, so neighbours never see a half-applied result.
-
 use super::{Cel, EngineError, Point, Rgba, Selection};
 
-/// A whole-cel image effect applied to the active cel, clipped to any selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Effect {
-    /// Swap red and blue channels, keeping alpha.
     Invert,
-    /// Drop color to luminance, keeping alpha.
     Desaturate,
-    /// Reduce each channel to `levels` evenly spaced steps (2..=8).
     Posterize { levels: u8 },
-    /// Turn every pixel black or white around `level` (0..=255) by luminance.
     Threshold { level: u8 },
-    /// Box blur with the given radius in pixels (1..=32).
     Blur { radius: u32 },
-    /// 3x3 unsharp kernel: centre 5, four neighbours -1.
     Sharpen,
-    /// Add deterministic monochrome noise of `amount` (1..=128) to RGB.
     Noise { amount: u8, seed: u64 },
 }
 
 impl Effect {
-    /// True when the effect only looks at each pixel on its own.
     fn is_pointwise(self) -> bool {
         !matches!(self, Self::Blur { .. } | Self::Sharpen)
     }
 
-    /// Reject out-of-range parameters before any pixel work.
     pub fn validate(self) -> Result<(), EngineError> {
         match self {
             Self::Posterize { levels } if !(2..=8).contains(&levels) => {
@@ -43,7 +30,6 @@ impl Effect {
     }
 }
 
-/// Apply `effect` to `cel`, clipped to `selection` when present.
 pub(super) fn apply(
     cel: &Cel,
     effect: Effect,
@@ -71,7 +57,6 @@ pub(super) fn apply(
         }
         return Cel::from_pixels(cel.width, cel.height, cel.offset, out);
     }
-    // Neighbourhood effects read the original buffer, never the output.
     let source = premultiplied(pixels);
     for y in 0..height {
         for x in 0..width {
@@ -113,7 +98,6 @@ fn pointwise(pixel: Rgba, effect: Effect, index: usize) -> Rgba {
             [v, v, v, a]
         }
         Effect::Noise { amount, seed } => {
-            // A small xorshift keeps noise deterministic for a given seed.
             let mut state = seed ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             state ^= state << 13;
             state ^= state >> 7;
@@ -130,8 +114,6 @@ fn luminance(r: u8, g: u8, b: u8) -> u8 {
     ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000) as u8
 }
 
-/// Premultiply RGB by alpha so averaging does not drag hidden color into view.
-/// Channels hold `value * alpha`; alpha holds the plain alpha.
 fn premultiplied(pixels: &[Rgba]) -> Vec<[u32; 4]> {
     pixels
         .iter()
@@ -148,9 +130,6 @@ fn premultiplied(pixels: &[Rgba]) -> Vec<[u32; 4]> {
 }
 
 fn unpremultiply(sum: [u32; 4], count: u32) -> Rgba {
-    // `sum` holds premultiplied channels summed over `count` pixels, so the
-    // averaged color is sum[c] / sum[alpha] and the averaged alpha is
-    // sum[alpha] / count.
     let alpha_sum = sum[3];
     let alpha = alpha_sum / count;
     if alpha == 0 {
@@ -206,8 +185,6 @@ fn sharpen_pixel(source: &[[u32; 4]], width: usize, height: usize, x: usize, y: 
             sum[c] -= i64::from(p[c]);
         }
     }
-    // The kernel sums to one, so the result stays inside the premultiplied
-    // range; clamp only against rounding at the extremes.
     let clamp = |v: i64| v.clamp(0, 255 * 255) as u32;
     unpremultiply(
         [clamp(sum[0]), clamp(sum[1]), clamp(sum[2]), clamp(sum[3])],

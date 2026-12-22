@@ -1,5 +1,3 @@
-//! The stdio bridge and optional loopback HTTP server share one editor queue.
-//! There is intentionally no request for applying or accepting an edit.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

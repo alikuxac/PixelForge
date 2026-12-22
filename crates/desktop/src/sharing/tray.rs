@@ -1,10 +1,7 @@
-//! Create the restore affordance before hiding the only editor window.
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tray_icon::{Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-// The tray handler can only be registered once per process. PixelForge has
-// one root viewport, shared by successive documents and sharing sessions.
 static RESTORE: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct HiddenWindow {
@@ -34,8 +31,6 @@ impl HiddenWindow {
             .with_menu_on_left_click(false)
             .with_tooltip(tooltip)
             .build()?;
-        // On Windows build() tolerates a missing Explorer. Check registration
-        // before hiding the user's only way back to their open document.
         #[cfg(windows)]
         icon.set_tooltip(Some(tooltip))?;
         Ok(Self { _icon: icon })

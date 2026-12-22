@@ -250,7 +250,6 @@ fn new_selection_color_and_crop_operations_validate_and_apply() {
     assert_eq!(proposal.command_count, 10);
     let batch = proposal.batch;
     assert_eq!(batch.canvas_size(), [6, 6]);
-    // The cleared ellipse pixel stays transparent after the crop.
     assert_eq!(
         batch.composite_frame(0).unwrap().get(Point::new(1, 1)),
         Some([0; 4])
@@ -313,7 +312,6 @@ fn tiled_operations_wrap_and_validate() {
     let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
     let batch = proposal.batch;
     let composite = batch.composite_frame(0).unwrap();
-    // The tiled line from x=6 to x=9 wraps onto x=0 and x=1.
     assert_eq!(composite.get(Point::new(6, 1)), Some([255, 0, 0, 255]));
     assert_eq!(composite.get(Point::new(0, 1)), Some([255, 0, 0, 255]));
     assert_eq!(composite.get(Point::new(1, 1)), Some([255, 0, 0, 255]));
@@ -360,11 +358,8 @@ fn brush_and_tolerance_operations_validate_and_apply() {
     let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
     let batch = proposal.batch;
     let composite = batch.composite_frame(0).unwrap();
-    // The 3 px brush centred on y=2 covers rows 1..=3.
     assert_eq!(composite.get(Point::new(2, 1)), Some([255, 0, 0, 255]));
     assert_eq!(composite.get(Point::new(4, 3)), Some([255, 0, 0, 255]));
-    // The tolerance fill floods the remaining transparent pixels but leaves the
-    // opaque brush stroke alone.
     assert_eq!(composite.get(Point::new(0, 0)), Some([0, 255, 0, 255]));
     assert_eq!(composite.get(Point::new(2, 1)), Some([255, 0, 0, 255]));
     assert_eq!(composite.get(Point::new(7, 7)), Some([0, 255, 0, 255]));
@@ -428,10 +423,8 @@ fn gradient_text_and_selection_operations_validate_and_apply() {
     let proposal = Proposal::prepare(editor.snapshot(), &response.to_string()).unwrap();
     let batch = proposal.batch;
     let composite = batch.composite_frame(0).unwrap();
-    // The gradient runs red at x=0 to blue at x=7.
     assert_eq!(composite.get(Point::new(0, 0)), Some([255, 0, 0, 255]));
     assert_eq!(composite.get(Point::new(7, 0)), Some([0, 0, 255, 255]));
-    // The text stamped white pixels at y=4.
     assert_eq!(composite.get(Point::new(2, 4)), Some([255, 255, 255, 255]));
 }
 
@@ -509,7 +502,6 @@ fn curve_operation_draws_a_bent_line() {
     let composite = proposal.batch.composite_frame(0).unwrap();
     assert_eq!(composite.get(Point::new(0, 7)), Some([255, 0, 0, 255]));
     assert_eq!(composite.get(Point::new(7, 7)), Some([255, 0, 0, 255]));
-    // The bend lifts the middle of the arc above the straight chord.
     assert_eq!(composite.get(Point::new(4, 4)), Some([255, 0, 0, 255]));
     assert_ne!(composite.get(Point::new(4, 7)), Some([255, 0, 0, 255]));
 }

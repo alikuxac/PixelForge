@@ -1,12 +1,9 @@
-//! Lossless, editable document data shared with importers and native project storage.
-
 use crate::{
     BlendMode, Cel, EngineError, MAX_DOCUMENT_PIXELS, MAX_DURATION_MS, MAX_FRAMES,
     MAX_LAYER_NAME_CHARS, MAX_LAYERS, MAX_TAGS, Point, validate_dimensions,
 };
 use std::sync::Arc;
 
-/// Metadata common to all cels on a layer. Layers are ordered bottom to top.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LayerInfo {
     pub blend_mode: BlendMode,
@@ -14,12 +11,9 @@ pub struct LayerInfo {
     pub visible: bool,
     pub locked: bool,
     pub opacity: u8,
-    /// When true, this layer is clipped to the alpha of the nearest unclipped
-    /// layer below it: only pixels where that base layer is opaque show through.
     pub clipped: bool,
 }
 
-/// The full (possibly off-canvas) RGBA buffer and its independent opacity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FrameCel {
     pub cel: Arc<Cel>,
@@ -29,11 +23,9 @@ pub struct FrameCel {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Frame {
     pub duration_ms: u32,
-    /// Exactly one cel for every layer, in the same order.
     pub cels: Vec<FrameCel>,
 }
 
-/// A named, inclusive, zero-based range of frames.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tag {
     pub name: String,
@@ -41,7 +33,6 @@ pub struct Tag {
     pub to: usize,
 }
 
-/// Snapshot of the editable project, excluding transient selections and undo history.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Project {
     pub width: u32,

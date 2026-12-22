@@ -1,4 +1,3 @@
-//! Read-only views of the live document. Never send a project archive or a path.
 use super::SharedDocument;
 use crate::{PixelForgeApp, colors::encode_hex};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -49,8 +48,6 @@ impl SharedDocument {
     }
 
     pub(super) fn selection(&self, editor: &Editor, offset: usize) -> Response {
-        // The cursor is an index into the mask, so even sparse wand selections
-        // never need to rescan earlier pages. Return only selected coordinates.
         let mut pixels = Vec::new();
         let mut next = None;
         if let Some(mask) = editor.selection() {
@@ -95,7 +92,6 @@ pub(super) fn preview(
     revision: u64,
     frame: usize,
 ) -> Result<Response, String> {
-    // A 1024-square RGBA8 PNG, including base64, fits the pipe reply limit.
     let canvas = snapshot.thumbnail(frame, 1024).map_err(|e| e.to_string())?;
     let mut png = Vec::new();
     pixelforge_formats::write_png(&canvas, &mut png).map_err(|e| e.to_string())?;

@@ -223,7 +223,6 @@ fn stdio_round_trips_all_tools_through_an_isolated_editor_pipe() {
         check_structured(&reply, &expected);
     }
 
-    // One opaque red pixel.
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
     let metadata = json!({"frame":0,"width":1,"height":1});
     let reply = exchange(

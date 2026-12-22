@@ -1,6 +1,3 @@
-//! Read-only import of ZIP-based Pixelorama projects (PXO versions 7 and 8).
-//! See the tagged Project.serialize, OpenSave.save_pxo_file and Frame.get_duration_in_seconds.
-
 use crate::{Import, Result, read_entry};
 use anyhow::{Context, bail, ensure};
 use pixelforge_engine::{
@@ -82,8 +79,6 @@ struct PxoTag {
     to: usize,
 }
 
-/// Imports editable RGBA cels. Never substitutes the optional flattened images
-/// for missing pixel data, or extracts files from the archive to disk.
 pub fn import_pxo(reader: impl Read + Seek) -> Result<Import> {
     let mut archive = ZipArchive::new(reader).context("Expected a ZIP-based Pixelorama project")?;
     let bytes = read_entry(&mut archive, "data.json", 16 * 1024 * 1024)?;
@@ -141,7 +136,6 @@ pub fn import_pxo(reader: impl Read + Seek) -> Result<Import> {
     }
     let mut tags = Vec::with_capacity(pxo.tags.len());
     for tag in pxo.tags {
-        // UI tag ranges are one-based and inclusive. Current layer and frame are zero-based.
         ensure!(
             tag.from > 0 && tag.from <= tag.to && tag.to <= pxo.frames.len(),
             "Invalid PXO tag range"
@@ -216,8 +210,6 @@ impl PxoLayer {
             self.effects.is_empty(),
             "Unsupported layer effects on layer {number}"
         );
-        // The default Godot dictionary contains an empty opacity map. Each
-        // actual keyframe includes an ID, easing, transition and value.
         ensure!(
             !self.animated_params.contains(r#""value""#),
             "Unsupported animated opacity on layer {number}"
@@ -290,8 +282,6 @@ fn opacity(value: Option<f64>) -> Result<u8> {
     Ok((value * 255.0).round() as u8)
 }
 
-// PixelCel uses var_to_str for image_size ("Vector2i(w, h)"), while BaseCel
-// writes offset via JSON.stringify ("(x, y)"). Parse only integer pairs.
 fn vector(value: &str) -> Result<Point> {
     let body = value.strip_prefix("Vector2i").unwrap_or(value);
     let (x, y) = body

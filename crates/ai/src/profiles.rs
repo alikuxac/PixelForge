@@ -1,6 +1,3 @@
-//! Opt-in import of provider metadata only. Never follow includes, invoke clients,
-//! interpolate settings, or read a separate credential file.
-
 mod extract;
 #[cfg(test)]
 mod tests;
@@ -24,9 +21,7 @@ pub struct Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub provider: String,
-    /// Empty for a literal compatible endpoint awaiting model discovery.
     pub model: String,
-    /// Empty for CLI defaults and profiles without a usable endpoint.
     pub base_url: String,
     pub kind: Kind,
 }
@@ -34,12 +29,10 @@ pub struct Profile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     ChatCompletions,
-    /// Use the CLI's own active configuration. No overrides are passed to it.
     CodexCli,
     Unsupported(&'static str),
 }
 
-/// Only check known filenames on request. Defer reading until the user chooses a file.
 pub fn discover() -> Vec<Source> {
     let Some(home) = env::home_dir() else {
         return vec![];
@@ -90,8 +83,6 @@ fn regular(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file())
 }
 
-/// Parse a single selected settings file. The UI must review the result before use.
-/// Avoid propagating raw parser errors, which may contain private source lines.
 pub fn load(path: &Path) -> Result<Vec<Profile>> {
     let extension = path
         .extension()

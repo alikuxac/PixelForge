@@ -1,12 +1,3 @@
-//! Font selection for scripts the bundled fonts do not cover.
-//!
-//! egui ships Ubuntu-Light and Hack, which cover Latin and Cyrillic but miss
-//! 44 of the 74 Vietnamese characters (the stacked-diacritic forms such as
-//! `ệ`, `ộ`, `ữ`, `ợ`) and all of Chinese, Japanese and Korean. Missing glyphs
-//! render as a replacement box.
-//!
-//! Nothing is bundled: fonts come from the OS. A missing system font simply
-//! leaves the default chain in place.
 use crate::i18n::Language;
 use eframe::egui::{Context, FontData, FontDefinitions, FontFamily};
 use std::{
@@ -14,7 +5,6 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-/// Proportional fonts with full Vietnamese coverage, in preference order.
 fn vietnamese() -> &'static [&'static str] {
     &[
         "C:/Windows/Fonts/segoeui.ttf",
@@ -31,7 +21,6 @@ fn vietnamese() -> &'static [&'static str] {
     ]
 }
 
-/// Monospace fonts with full Vietnamese coverage, in preference order.
 fn vietnamese_mono() -> &'static [&'static str] {
     &[
         "C:/Windows/Fonts/consola.ttf",
@@ -42,12 +31,6 @@ fn vietnamese_mono() -> &'static [&'static str] {
     ]
 }
 
-/// System font candidates for one CJK script, in preference order.
-///
-/// No single system font covers all three scripts: Microsoft YaHei has no
-/// Hangul, Yu Gothic has no simplified Hanzi, and Malgun Gothic has neither.
-/// All three are installed as fallbacks so every language name in the picker
-/// renders whatever language the UI is currently in.
 fn cjk(language: Language) -> &'static [&'static str] {
     match language {
         Language::SimplifiedChinese => &[
@@ -77,7 +60,6 @@ fn cjk(language: Language) -> &'static [&'static str] {
     }
 }
 
-/// Read the first candidate that exists on disk.
 fn load(candidates: &[&str]) -> Option<Vec<u8>> {
     candidates
         .iter()
@@ -86,8 +68,6 @@ fn load(candidates: &[&str]) -> Option<Vec<u8>> {
         .and_then(|path| std::fs::read(path).ok())
 }
 
-/// Font bytes are read once and reused across language switches: the CJK
-/// files are large and re-reading them on every switch would stall the UI.
 fn cached(slot: &'static OnceLock<Option<Vec<u8>>>, candidates: &[&str]) -> Option<&'static [u8]> {
     slot.get_or_init(|| load(candidates)).as_deref()
 }
@@ -119,16 +99,6 @@ fn add(
     }
 }
 
-/// Build the font set for `language` and install it on `ctx`.
-///
-/// For Vietnamese the system font becomes the primary face, so every glyph in
-/// a word comes from one typeface instead of mixing Ubuntu-Light accents with
-/// a fallback's. For other languages it is only a last-resort fallback, since
-/// Vietnamese can still appear in layer and file names. All three CJK fonts
-/// are always installed as fallbacks, so the language picker shows every
-/// language name correctly before any CJK language is selected.
-///
-/// Called at startup and when the language changes, never per frame.
 pub fn apply(ctx: &Context, language: Language) {
     let mut defs = FontDefinitions::default();
     let vietnamese_ui = language == Language::Vietnamese;

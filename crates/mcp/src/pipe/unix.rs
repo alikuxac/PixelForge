@@ -1,5 +1,3 @@
-//! Each account owns a private directory under the sticky temporary directory.
-//! Short paths keep even 64-byte names within macOS's sockaddr_un limit.
 use rustix::process::geteuid;
 use std::{
     fs::{self, File},
@@ -42,8 +40,6 @@ impl Drop for Listener {
 
 pub(super) fn bind(name: &str) -> io::Result<Listener> {
     let path = path(name, true)?;
-    // Keep a stable lock inode across restarts. Only the lock holder may
-    // replace the stale socket left behind after an interrupted session.
     let lock = File::options()
         .read(true)
         .write(true)
@@ -81,22 +77,4 @@ pub(super) async fn connect(name: &str) -> io::Result<UnixStream> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pipe::Server;
-
-    #[test]
-    fn a_crash_leaves_a_reclaimable_socket_in_a_private_directory() {
-        let name = format!("crash-{:0>58}", std::process::id());
-        let path = path(&name, true).unwrap();
-        let meta = path.parent().unwrap().symlink_metadata().unwrap();
-        assert_eq!(meta.mode() & 0o777, 0o700);
-        assert_eq!(meta.uid(), geteuid().as_raw());
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
-        let server = Server::start_named(&name, || {}).unwrap();
-        assert!(path.exists());
-        drop(server);
-        assert!(!path.exists());
-    }
-}
+mod tests;

@@ -22,8 +22,6 @@ fn path(name: &str) -> String {
 pub(super) type Listener = PipeListener<Bytes, Bytes>;
 pub(super) fn bind(name: &str) -> io::Result<Listener> {
     let path = path(name);
-    // Protected DACL, OWNER RIGHTS only. interprocess claims the first instance
-    // on creation and creates a replacement listener on each accept.
     let owner = SecurityDescriptor::deserialize(u16cstr!("D:(A;;GA;;;WD)"))?;
     let options = PipeListenerOptions::new()
         .path(path.as_str())
@@ -38,8 +36,6 @@ pub(super) async fn accept(listener: &Listener) -> io::Result<DuplexPipeStream<B
     listener.accept().await
 }
 
-// Do not let an aborted request enqueue a background flush. A client which
-// stopped reading must not keep the pipe open after sharing ends.
 pub(super) struct Connection(pub(super) DuplexPipeStream<Bytes>);
 
 impl Drop for Connection {

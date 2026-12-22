@@ -1,4 +1,3 @@
-//! Edit proposals for MCP and optional text-to-edit providers.
 use anyhow::{Result, ensure};
 use pixelforge_engine::{EditSnapshot, PreparedBatch};
 
@@ -28,7 +27,6 @@ pub struct Proposal {
 }
 
 impl Proposal {
-    /// AI providers and external MCP clients submit the same closed command language.
     pub fn prepare(snapshot: EditSnapshot, text: &str) -> Result<Self> {
         let edits = commands::parse(text, snapshot.canvas_size())?;
         let batch = snapshot.prepare_batch(&edits.commands)?;

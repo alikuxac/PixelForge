@@ -50,7 +50,6 @@ fn choose(app: &mut PixelForgeApp, label: &str) {
         frame(app, &ctx, size, vec![]);
     }
     let mut output = frame(app, &ctx, size, vec![]);
-    // Pick the modal's Save button, which is painted after the toolbar's.
     output.shapes.reverse();
     let button = bounds(&output, label);
     click(app, &ctx, size, button.center());
@@ -184,7 +183,6 @@ fn failed_background_write_warns_keeps_the_last_copy_and_retries() -> Result<()>
     app.apply(Edit::AddFrame);
     let draft = snapshot(&mut app);
     let before = fs::read(&draft)?;
-    // Point temporary file creation at a file, even when running as administrator.
     app.recovery.as_mut().unwrap().dir = draft.clone();
     app.apply(Edit::AddLayer);
     let now = Instant::now();
@@ -243,7 +241,6 @@ fn abrupt_exit_releases_the_lock_and_preserves_the_last_published_snapshot() -> 
         tick(&mut app, now);
         tick(&mut app, now + INTERVAL);
         assert!(app.recovery.as_ref().unwrap().pending.is_some());
-        // Exit without running destructors or publishing the second snapshot.
         std::process::exit(EXIT_CODE);
     }
 

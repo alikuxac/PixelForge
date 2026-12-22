@@ -1,7 +1,3 @@
-//! Start screen shown at launch and the list of recently opened projects.
-//!
-//! The list lives beside the recovery folder so it follows the same per-user
-//! application data location on every platform.
 use crate::{Dialog, PixelForgeApp, i18n::tr, panels::MUTED};
 use eframe::egui;
 use std::{
@@ -10,11 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// How many recent projects the start screen remembers.
 pub(super) const MAX_RECENT: usize = 8;
 const MAX_BYTES: u64 = 64 * 1024;
 
-/// Recently opened project paths, newest first.
 #[derive(Default)]
 pub(super) struct Recent {
     file: Option<PathBuf>,
@@ -22,7 +16,6 @@ pub(super) struct Recent {
 }
 
 impl Recent {
-    /// Load the list from the per-user application data folder.
     pub(super) fn load() -> Self {
         let file = crate::recovery::directory()
             .ok()
@@ -35,7 +28,6 @@ impl Recent {
         recent
     }
 
-    /// A list backed by an explicit file, so tests never touch user data.
     #[cfg(test)]
     pub(super) fn at(file: PathBuf) -> Self {
         let mut recent = Self {
@@ -89,11 +81,9 @@ impl Recent {
             temp.persist(file)?;
             Ok(())
         };
-        // A read-only profile must not break opening or saving a project.
         let _ = save();
     }
 
-    /// Move `path` to the front, dropping duplicates and stale entries.
     pub(super) fn record(&mut self, path: &Path) {
         let path = path.to_owned();
         self.entries
@@ -109,7 +99,6 @@ impl Recent {
     }
 }
 
-/// What the artist picked on the start screen.
 pub(super) enum Choice {
     New,
     Open,
@@ -118,13 +107,11 @@ pub(super) enum Choice {
 }
 
 impl PixelForgeApp {
-    /// Show the start screen once at launch unless a recovery prompt is up.
     pub(super) fn welcome_on_start(&mut self) {
         self.recent = Recent::load();
         self.open_welcome();
     }
 
-    /// Open the start screen without overriding a dialog that is already up.
     pub(super) fn open_welcome(&mut self) {
         if self.dialog.is_none() {
             self.dialog = Some(Dialog::Welcome);
@@ -132,7 +119,6 @@ impl PixelForgeApp {
     }
 }
 
-/// Draw the start screen body. Returns the chosen action, if any.
 pub(super) fn ui(app: &PixelForgeApp, ui: &mut egui::Ui) -> Option<Choice> {
     let mut choice = None;
     ui.heading(tr("welcome.heading"));

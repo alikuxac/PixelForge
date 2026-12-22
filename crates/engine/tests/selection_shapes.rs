@@ -24,12 +24,10 @@ fn ellipse_selection_is_inscribed_in_its_bounds_and_trimmed() {
     let s = Selection::ellipse(Point::new(0, 0), Point::new(4, 4)).unwrap();
     assert_eq!(s.bounds(), (Point::new(0, 0), Point::new(4, 4)));
     assert_eq!((s.width(), s.height()), (5, 5));
-    // Corners of the bounding box are outside the ellipse.
     assert!(!s.contains(Point::new(0, 0)));
     assert!(!s.contains(Point::new(4, 0)));
     assert!(!s.contains(Point::new(0, 4)));
     assert!(!s.contains(Point::new(4, 4)));
-    // Center and the four tips are inside.
     assert!(s.contains(Point::new(2, 2)));
     assert!(s.contains(Point::new(0, 2)));
     assert!(s.contains(Point::new(4, 2)));
@@ -48,7 +46,6 @@ fn ellipse_selection_accepts_any_drag_direction() {
 
 #[test]
 fn ellipse_selection_matches_the_ellipse_drawing_tool() {
-    // Draw a filled ellipse and select with the ellipse tool: the masks agree.
     let mut editor = blank(9, 7);
     editor
         .apply(&[Command::Ellipse {
@@ -78,8 +75,6 @@ fn ellipse_selection_of_a_single_pixel_is_one_pixel() {
 
 #[test]
 fn lasso_rectangle_loop_matches_the_rectangle_selection() {
-    // A loop through the four corners of a 4x3 box selects the same pixels as
-    // the rectangle tool.
     let lasso = Selection::lasso(&[
         Point::new(1, 1),
         Point::new(4, 1),
@@ -93,16 +88,13 @@ fn lasso_rectangle_loop_matches_the_rectangle_selection() {
 
 #[test]
 fn lasso_triangle_selects_its_interior_and_edge_pixels() {
-    // Right triangle with legs of 4: vertices (0,0), (4,0), (0,4).
     let s = Selection::lasso(&[Point::new(0, 0), Point::new(4, 0), Point::new(0, 4)]).unwrap();
     assert_eq!(s.bounds(), (Point::new(0, 0), Point::new(4, 4)));
-    // On the hypotenuse (x + y = 4) and the legs.
     assert!(s.contains(Point::new(0, 0)));
     assert!(s.contains(Point::new(4, 0)));
     assert!(s.contains(Point::new(0, 4)));
     assert!(s.contains(Point::new(2, 2)));
     assert!(s.contains(Point::new(1, 3)));
-    // Outside the hypotenuse.
     assert!(!s.contains(Point::new(3, 3)));
     assert!(!s.contains(Point::new(4, 4)));
     assert!(!s.contains(Point::new(1, 4)));
@@ -110,7 +102,6 @@ fn lasso_triangle_selects_its_interior_and_edge_pixels() {
 
 #[test]
 fn lasso_concave_shape_leaves_a_notch_unselected() {
-    // A U shape: the notch between the arms stays out of the selection.
     let s = Selection::lasso(&[
         Point::new(0, 0),
         Point::new(1, 0),
@@ -135,7 +126,6 @@ fn lasso_rejects_degenerate_paths() {
         Selection::lasso(&[Point::new(0, 0), Point::new(1, 0)]),
         Err(EngineError::InvalidSelection)
     );
-    // Three collinear points enclose no area.
     assert_eq!(
         Selection::lasso(&[Point::new(0, 0), Point::new(1, 0), Point::new(2, 0)]),
         Err(EngineError::InvalidSelection)
@@ -171,7 +161,6 @@ fn ellipse_and_lasso_selections_drive_edits_like_any_other_mask() {
             Selection::ellipse(Point::new(1, 1), Point::new(3, 3)).unwrap(),
         ))
         .unwrap();
-    // Clear only the pixel inside the ellipse.
     editor.edit(&Edit::ClearSelectionPixels).unwrap();
     assert_eq!(editor.composite().get(Point::new(2, 2)), Some([0; 4]));
     assert_eq!(editor.composite().get(Point::new(0, 0)), Some(RED));

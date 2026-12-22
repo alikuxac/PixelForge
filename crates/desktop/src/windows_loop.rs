@@ -1,6 +1,3 @@
-//! Windows may suppress WM_PAINT for hidden windows. Forward eframe's scheduled
-//! wake-ups directly while hidden so the editor can service both MCP transports,
-//! restore from the tray and write recovery files without an idle polling timer.
 use eframe::{AppCreator, NativeOptions, UserEvent};
 use std::{cell::Cell, time::Instant};
 use winit::{
@@ -26,8 +23,6 @@ pub(super) fn run_native(
         hook(&mut builder);
     }
     let events = builder.build()?;
-    // create_native keeps its startup error private. Preserve the launch error
-    // dialog even if graphics initialization exits before calling the creator.
     let ready = Cell::new(false);
     let create: AppCreator<'_> = Box::new(|cc| {
         let editor = create(cc)?;
@@ -61,7 +56,6 @@ impl ApplicationHandler<UserEvent> for EditorLoop<'_> {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        // PixelForge has a single native viewport.
         self.root.get_or_insert(id);
         let was_hidden = HIDDEN.get();
         self.inner.window_event(events, id, event);

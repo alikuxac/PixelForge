@@ -147,7 +147,6 @@ fn text_stamps_glyphs_at_the_anchor_and_skips_unsupported_characters() {
             scale: 1,
         })
         .unwrap();
-    // 'A' has a top row of 0b01110: columns 1..=3 of the glyph are set.
     assert_eq!(editor.cel().get(Point::new(2, 1)), Some(RED));
     assert_eq!(editor.cel().get(Point::new(1, 1)), Some(CLEAR));
     assert_eq!(editor.cel().get(Point::new(6, 1)), Some(CLEAR));
@@ -164,7 +163,6 @@ fn text_scale_multiplies_every_glyph_pixel() {
             scale: 3,
         })
         .unwrap();
-    // 'I' top row is 0b01110: three glyph columns wide, so 9 px at scale 3.
     for x in 3..12 {
         assert_eq!(editor.cel().get(Point::new(x, 0)), Some(RED), "{x}");
     }

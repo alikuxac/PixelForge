@@ -10,8 +10,6 @@ pub enum Provider {
     Compatible { base_url: String, model: String },
 }
 
-/// A locally held editing snapshot and the *only* text sent to a provider.
-/// Deliberately neither Debug nor Serialize, so the snapshot can't leak into a request.
 pub struct Request {
     pub(crate) prompt: String,
     snapshot: EditSnapshot,
@@ -23,9 +21,6 @@ Add_layer inserts and selects a new transparent layer. Add_frame inserts a blank
 Crop shrinks the canvas to the inclusive rectangle x,y,width,height and discards everything outside it. Copy_region copies the rectangle x,y..x2,y2 to a new position offset by dx,dy, reading the source before writing. Select_rect, select_ellipse and select_lasso set the selection mask (lasso points are x,y pairs, at least 3 pairs); deselect clears it; clear_selection erases the selected pixels. Brightness_contrast and color_balance take -100 to 100 values; hue_saturation takes hue -180 to 180 degrees and saturation 0 to 300 percent. Selection edits affect later commands in the same batch. Tiled_pixel, tiled_fill, tiled_line, tiled_rectangle and tiled_ellipse wrap across canvas edges; their coordinates may extend up to one canvas beyond each edge, and anything crossing an edge continues on the opposite side (use them for seamless tile patterns). Brush draws a square brush of size 1 to 64 pixels along a line; tiled_brush does the same across edges. Fill_tolerance floods pixels within a per-channel tolerance of 0 to 255 from the seed color. Gradient fills the cel with a linear ramp from start to end along x,y..x2,y2, optionally dithered. Curve draws a one-pixel quadratic Bezier from x,y to x2,y2 bent toward the control point cx,cy. Text stamps text with the built-in 5x7 pixel font at x,y, scaled 1 to 16. Color_select selects every pixel within tolerance of the color at x,y, connected or not. Invert_selection selects everything the current selection does not cover. Effect applies a whole-cel image effect (kind: invert, desaturate, posterize, threshold, blur, sharpen, noise; amount is levels, level, radius or strength; seed makes noise repeatable). Resize_canvas changes the canvas size without scaling pixels; anchor 0 keeps the top left, 1 the center, 2 the bottom right. Scale_canvas multiplies the whole document by an integer factor 2 to 16.";
 
 impl Request {
-    /// Passing None limits disclosure to the artist's text and canvas dimensions.
-    /// Even for local providers the caller must explicitly supply a palette to
-    /// include artwork. No project paths, names, past prompts or other cels travel.
     pub fn new(editor: &Editor, text: &str, shared_palette: Option<&[Rgba]>) -> Result<Self> {
         let text = text.trim();
         ensure!(
@@ -56,8 +51,6 @@ impl Request {
         self.preview(&text)
     }
 
-    /// Validate model output on the frozen copy. Only the original editor can
-    /// accept this batch, and only while its target still matches.
     pub fn preview(self, text: &str) -> Result<Proposal> {
         Proposal::prepare(self.snapshot, text)
     }
@@ -67,8 +60,6 @@ fn hex([r, g, b, a]: Rgba) -> String {
     format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
 }
 
-// Bound context independent of document size. Sample only the active layer's
-// on-canvas pixels, skipping transparent data including its hidden RGB bytes.
 fn artwork(editor: &Editor, palette: &[Rgba]) -> Value {
     let [width, height] = editor.canvas_size();
     let stride = width.max(height).div_ceil(48);

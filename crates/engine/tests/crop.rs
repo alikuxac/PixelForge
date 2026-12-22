@@ -41,10 +41,8 @@ fn crop_shrinks_the_canvas_and_reorigins_every_cel() {
     assert_eq!(editor.composite().get(Point::new(0, 0)), Some(RED));
     assert_eq!(editor.composite().get(Point::new(1, 1)), Some(BLUE));
     assert_eq!(editor.composite().get(Point::new(1, 0)), Some(GREEN));
-    // The composite is clipped to the new canvas.
     assert_eq!(editor.composite().width(), 2);
     assert_eq!(editor.composite().height(), 2);
-    // Both layers keep exact bytes at their re-origined positions.
     assert_eq!(editor.layers()[0].cel().get(Point::new(0, 0)), Some(RED));
     assert_eq!(editor.layers()[1].cel().get(Point::new(1, 0)), Some(GREEN));
 }
@@ -74,9 +72,7 @@ fn crop_discards_pixels_outside_the_rectangle_and_undo_restores_them() {
 fn crop_clips_off_canvas_cel_pixels_and_keeps_them_editable() {
     let mut editor = blank(4, 4);
     editor.apply(&[dot(Point::new(2, 0), RED)]).unwrap();
-    // Move the cel so it extends left of the canvas: it now spans -2..1.
     editor.edit(&Edit::MovePixels(Point::new(-2, 0))).unwrap();
-    // Crop to 0..1 keeps the part of the cel inside the canvas.
     editor.edit(&crop(Point::new(0, 0), 2, 2)).unwrap();
     assert_eq!(editor.canvas_size(), [2, 2]);
     let cel = editor.cel();

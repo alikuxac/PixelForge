@@ -121,7 +121,6 @@ fn long_prompt_and_settings_fit_the_compact_window() {
     press(&mut app, "Done");
     assert!(app.assistant.settings.key_input.is_empty());
     app.assistant.prompt = "A very long prompt\n".repeat(100);
-    // Blank model is rejected locally before any task or network access.
     press(&mut app, "Send");
     assert!(app.assistant.runtime.is_none());
     assert!(app.assistant.log.back().unwrap().1.contains("model"));

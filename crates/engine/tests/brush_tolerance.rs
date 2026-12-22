@@ -53,7 +53,6 @@ fn a_three_pixel_brush_stamps_a_square_around_every_point() {
             assert_eq!(editor.cel().get(Point::new(x, y)), Some(RED), "{x},{y}");
         }
     }
-    // The stamp stops one pixel out from the centre.
     assert_eq!(editor.cel().get(Point::new(1, 3)), Some(CLEAR));
     assert_eq!(editor.cel().get(Point::new(5, 3)), Some(CLEAR));
 }
@@ -64,7 +63,6 @@ fn an_even_brush_extends_one_pixel_further_left_and_up() {
     editor
         .apply(&[brush(Point::new(4, 4), Point::new(4, 4), RED, 4)])
         .unwrap();
-    // A 4 px stamp centred on (4,4) covers 2..=5 on both axes.
     for y in 2..=5 {
         for x in 2..=5 {
             assert_eq!(editor.cel().get(Point::new(x, y)), Some(RED), "{x},{y}");
@@ -113,7 +111,6 @@ fn a_wide_brush_respects_the_selection_mask() {
 #[test]
 fn a_wide_brush_on_a_cropped_cel_grows_it_without_losing_offscreen_pixels() {
     let mut editor = blank(8, 8);
-    // Shrink the cel to a 4x4 corner so the brush must expand it again.
     editor
         .apply(&[Command::Line {
             from: Point::new(0, 0),
@@ -147,7 +144,6 @@ fn a_tiled_brush_wraps_across_the_canvas_edge() {
             3,
         )]))
         .unwrap();
-    // The stamp centred on (0,0) reaches x=3 and y=3 on the far side.
     assert_eq!(editor.cel().get(Point::new(0, 0)), Some(RED));
     assert_eq!(editor.cel().get(Point::new(3, 0)), Some(RED));
     assert_eq!(editor.cel().get(Point::new(0, 3)), Some(RED));
@@ -187,7 +183,6 @@ fn zero_tolerance_matches_only_the_exact_seed_color() {
         editor.cel().get(Point::new(1, 0)),
         Some([101, 100, 100, 255])
     );
-    // The near-miss pixel at x=1 blocks the four-connected flood from x=2 on.
     assert_eq!(
         editor.cel().get(Point::new(2, 0)),
         Some([100, 100, 100, 255])
@@ -395,7 +390,6 @@ fn a_brush_stroke_is_rejected_on_a_locked_layer() {
 #[test]
 fn a_brush_stroke_keeps_off_canvas_pixels_of_a_signed_offset_cel() {
     let mut editor = blank(8, 8);
-    // Draw near the top-left, then crop so the cel has a positive origin.
     editor
         .apply(&[Command::Line {
             from: Point::new(0, 0),

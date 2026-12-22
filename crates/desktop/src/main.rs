@@ -32,8 +32,6 @@ use tools::{CropRegion, CurveDraft, Gesture, PolygonDraft, TOOLS, Tool};
 use viewport::Viewport;
 #[cfg(windows)]
 use windows_loop::run_native;
-/// Every open canvas owns its editor and transient UI state. Keeping this
-/// separate from the application state makes tab switches lossless.
 struct Document {
     #[expect(dead_code)]
     id: String,
@@ -41,18 +39,12 @@ struct Document {
     size: [u32; 2],
     colors: Colors,
     filled: bool,
-    /// Ordered dithering for the gradient tool.
     dither: bool,
-    /// How a new selection combines with the existing one.
     combine: pixelforge_engine::Combine,
-    /// Square brush side in pixels for the pencil and eraser. 1 draws single pixels.
     brush_size: u32,
-    /// Per-channel color tolerance for the bucket fill and the wand, 0..=255.
     tolerance: u8,
     gesture: Option<Gesture>,
-    /// A curve waiting for its control point.
     curve: Option<CurveDraft>,
-    /// A polygon being built click by click.
     polygon: Option<PolygonDraft>,
     view: Viewport,
     status: String,
@@ -62,8 +54,6 @@ struct Document {
     crop: Option<CropRegion>,
     files: Files,
     timeline: Timeline,
-    /// True only for the blank canvas created at launch, so the first project
-    /// opened from the start screen replaces it instead of adding a tab.
     launch_canvas: bool,
 }
 struct PixelForgeApp {
@@ -157,8 +147,6 @@ impl Document {
     }
     fn select(&mut self, mask: Option<Selection>) {
         self.crop = None;
-        // A new mask combines with the existing selection when a combine mode
-        // other than Replace is active.
         let mask = match (mask, self.combine) {
             (Some(new), mode)
                 if mode != pixelforge_engine::Combine::Replace
@@ -257,8 +245,6 @@ impl Document {
     }
 }
 impl PixelForgeApp {
-    /// Copy the selected pixels of the active cel. The clipboard outlives the
-    /// document it came from, so it survives tab switches and undo.
     fn copy(&mut self) {
         match self.editor.copy_selection() {
             Some(patch) => {
@@ -287,8 +273,6 @@ impl PixelForgeApp {
             self.status = "Clipboard is empty".into();
             return;
         };
-        // Paste in place, pulled inside the canvas if the copied area has since
-        // moved out of it (after a crop or undo).
         let [width, height] = self.size;
         let at = Point::new(
             clipboard
@@ -302,7 +286,6 @@ impl PixelForgeApp {
         );
         self.apply(Edit::Paste { clipboard, at });
     }
-    /// Stop sharing the current document when it is replaced or closed.
     fn shortcut(&mut self, key: Key, mods: egui::Modifiers, ctx: &egui::Context) {
         if key == Key::Escape {
             if self.curve.take().is_some() {
@@ -440,8 +423,6 @@ impl PixelForgeApp {
         }
         self.documents[self.active].begin_gesture(button, point, tool, self.mirror);
     }
-    /// Three clicks: chord start, chord end, then the control point that bends
-    /// it. Escape cancels the draft.
     fn curve_click(&mut self, point: Point, color: [u8; 4]) {
         if self.layer().locked() || !self.layer().visible() {
             self.status = "Unlock and show the active layer to edit it".into();
@@ -467,8 +448,6 @@ impl PixelForgeApp {
             }
         }
     }
-    /// Each click adds a vertex; Enter or a click on the first vertex closes
-    /// the loop, Escape drops it.
     fn polygon_click(&mut self, point: Point) {
         let Some(draft) = &mut self.polygon else {
             self.polygon = Some(PolygonDraft {

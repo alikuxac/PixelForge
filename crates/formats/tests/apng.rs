@@ -65,7 +65,6 @@ fn apng_frames_keep_full_alpha_and_per_frame_delays() -> Result<()> {
     let mut bytes = Cursor::new(vec![]);
     export_apng(&editor, &mut bytes)?;
     let data = bytes.into_inner();
-    // fcTL chunks carry the delay; check the raw chunk stream for both delays.
     let mut found = 0;
     let mut index = 8;
     while index + 8 <= data.len() {
