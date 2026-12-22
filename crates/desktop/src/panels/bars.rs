@@ -1,191 +1,22 @@
 use super::heading;
-use crate::theme::palette;
 use crate::{
     PixelForgeApp,
     colors::PaletteAction,
-    files::{Dialog, EffectChoice},
     help::shortcut,
     i18n::tr,
     icons::{Icon, action},
 };
-use eframe::egui::{self, Align, Button, Frame, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Frame, Layout, Ui};
 
 impl PixelForgeApp {
-    pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
-        ui.scope(|ui| {
-            ui.set_max_width(240.);
-            egui::MenuBar::new().ui(ui, |ui| {
-                self.file_menu(ui);
-                ui.menu_button(tr("menu.edit"), |ui| {
-                    for (name, key, redo, enabled) in [
-                        (tr("menu.undo"), "Ctrl+Z", false, self.editor.can_undo()),
-                        (
-                            tr("menu.redo"),
-                            "Ctrl+Shift+Z",
-                            true,
-                            self.editor.can_redo(),
-                        ),
-                    ] {
-                        if ui
-                            .add_enabled(enabled, Button::new(name).shortcut_text(shortcut(key)))
-                            .clicked()
-                        {
-                            self.history(redo);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    let has_selection = self.editor.selection().is_some();
-                    for (name, key, action) in [
-                        (tr("menu.cut"), "Ctrl+X", 0),
-                        (tr("menu.copy"), "Ctrl+C", 1),
-                        (tr("menu.paste"), "Ctrl+V", 2),
-                    ] {
-                        let enabled = match action {
-                            0 | 1 => has_selection,
-                            _ => self.clipboard.is_some(),
-                        };
-                        if ui
-                            .add_enabled(enabled, Button::new(name).shortcut_text(shortcut(key)))
-                            .clicked()
-                        {
-                            match action {
-                                0 => self.cut(),
-                                1 => self.copy(),
-                                _ => self.paste(),
-                            }
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .add(Button::new(tr("menu.select_all")).shortcut_text(shortcut("Ctrl+A")))
-                        .clicked()
-                    {
-                        self.select_all();
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(
-                            self.editor.selection().is_some(),
-                            Button::new(tr("menu.deselect")).shortcut_text(shortcut("Ctrl+D")),
-                        )
-                        .clicked()
-                    {
-                        self.select(None);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button(tr("menu.outline")).clicked() {
-                        ui.close();
-                        self.dialog = Some(Dialog::Outline([0.0, 0.0, 0.0, 1.0]));
-                    }
-                    if ui.button(tr("menu.replace_color")).clicked() {
-                        ui.close();
-                        self.dialog = Some(Dialog::ReplaceColor {
-                            from: [0.0, 0.0, 0.0, 1.0],
-                            to: [1.0, 1.0, 1.0, 1.0],
-                        });
-                    }
-                    ui.separator();
-                    if ui.button(tr("menu.effects")).clicked() {
-                        ui.close();
-                        self.dialog = Some(Dialog::Effects(EffectChoice::default()));
-                    }
-                    ui.separator();
-                    if ui.button(tr("menu.resize_canvas")).clicked() {
-                        ui.close();
-                        let [width, height] = self.size;
-                        self.dialog = Some(Dialog::ResizeCanvas {
-                            width,
-                            height,
-                            anchor: 1,
-                        });
-                    }
-                    if ui.button(tr("menu.scale_canvas")).clicked() {
-                        ui.close();
-                        self.dialog = Some(Dialog::ScaleCanvas { factor: 2 });
-                    }
-                });
-                ui.menu_button(tr("menu.view"), |ui| {
-                    ui.menu_button(tr("theme.appearance"), |ui| {
-                        let mut mode = self.appearance.mode;
-                        for option in crate::theme::Mode::ALL {
-                            if ui.radio_value(&mut mode, option, option.label()).clicked() {
-                                self.set_appearance(ui.ctx(), option);
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.separator();
-                    if ui
-                        .add(egui::Button::new(tr("menu.fit_canvas")).shortcut_text("Home"))
-                        .clicked()
-                    {
-                        self.view.fit = true;
-                        ui.close();
-                    }
-                    ui.checkbox(&mut self.view.grid, tr("view.pixel_grid"));
-                    ui.checkbox(&mut self.view.tile, tr("view.tile"));
-                    ui.checkbox(&mut self.mirror[0], tr("view.mirror_x"));
-                    ui.checkbox(&mut self.mirror[1], tr("view.mirror_y"));
-                    ui.separator();
-                    if ui.button(tr("view.add_guide_x")).clicked() {
-                        let x = self.size[0] as i32 / 2;
-                        if !self.view.guides_x.contains(&x) {
-                            self.view.guides_x.push(x);
-                        }
-                        ui.close();
-                    }
-                    if ui.button(tr("view.add_guide_y")).clicked() {
-                        let y = self.size[1] as i32 / 2;
-                        if !self.view.guides_y.contains(&y) {
-                            self.view.guides_y.push(y);
-                        }
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.view.guides_x.is_empty() || !self.view.guides_y.is_empty(),
-                            Button::new(tr("view.clear_guides")),
-                        )
-                        .clicked()
-                    {
-                        self.view.guides_x.clear();
-                        self.view.guides_y.clear();
-                        ui.close();
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut self.show_tools, tr("view.tools"));
-                    ui.checkbox(&mut self.show_colors, tr("view.colors"));
-                    ui.checkbox(&mut self.show_layers, tr("view.layers"));
-                    ui.checkbox(&mut self.show_frames, tr("view.frames_timeline"));
-                    ui.separator();
-                    if ui
-                        .add(
-                            egui::Button::new(if self.hide_panels {
-                                tr("view.show_panels")
-                            } else {
-                                tr("view.hide_panels")
-                            })
-                            .shortcut_text("F4"),
-                        )
-                        .clicked()
-                    {
-                        self.hide_panels = !self.hide_panels;
-                        ui.close();
-                    }
-                });
-                self.help_menu(ui);
-                self.language_menu(ui);
-            });
-        });
-        ui.separator();
+    pub(super) fn workspace_bar(&mut self, ui: &mut Ui) {
+        let wide = ui.available_width() >= 1100.;
+        ui.spacing_mut().item_spacing.x = 4.;
         if action(
             ui,
             Icon::Save,
-            "Save",
-            &shortcut("Save project  ·  Ctrl+S"),
+            tr("menu.save"),
+            &shortcut("Save project - Ctrl+S"),
             true,
             false,
         )
@@ -193,92 +24,31 @@ impl PixelForgeApp {
         {
             self.save(false);
         }
-        if action(
-            ui,
-            Icon::Undo,
-            "Undo",
-            &shortcut("Undo  ·  Ctrl+Z"),
-            self.editor.can_undo(),
-            false,
-        )
-        .clicked()
-        {
-            self.history(false);
-        }
-        if action(
-            ui,
-            Icon::Redo,
-            "Redo",
-            &shortcut("Redo  ·  Ctrl+Shift+Z"),
-            self.editor.can_redo(),
-            false,
-        )
-        .clicked()
-        {
-            self.history(true);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let dark = ui.visuals().dark_mode;
-            let next_mode = if dark {
-                crate::theme::Mode::Light
-            } else {
-                crate::theme::Mode::Dark
-            };
+        ui.add_space(4.);
+        for (icon, key, redo, enabled) in [
+            (Icon::Undo, "Ctrl+Z", false, self.editor.can_undo()),
+            (Icon::Redo, "Ctrl+Shift+Z", true, self.editor.can_redo()),
+        ] {
+            let label = tr(if redo { "menu.redo" } else { "menu.undo" });
             if action(
                 ui,
-                if dark { Icon::Sun } else { Icon::Moon },
+                icon,
                 "",
-                tr(if dark {
-                    "theme.switch_light"
-                } else {
-                    "theme.switch_dark"
-                }),
-                true,
+                &format!("{label} - {}", shortcut(key)),
+                enabled,
                 false,
             )
             .clicked()
             {
-                self.set_appearance(ui.ctx(), next_mode);
+                self.history(redo);
             }
-            ui.separator();
-            #[cfg(feature = "builtin-ai")]
-            self.assistant_button(ui);
-            #[cfg(not(feature = "builtin-ai"))]
-            action(
-                ui,
-                Icon::Spark,
-                "AI · Coming soon",
-                "Built-in AI is coming soon. Use MCP to connect an external assistant.",
-                false,
-                false,
-            );
-            if self.sharing.button(ui) {
-                #[cfg(feature = "builtin-ai")]
-                {
-                    self.assistant.open = false;
-                }
-                self.hide_panels = false;
-            }
-            if ui.available_width() > 110. {
-                ui.separator();
-                let name = self.files.document_name();
-                ui.add_sized(
-                    [ui.available_width().min(280.), 24.],
-                    egui::Label::new(RichText::new(&name).color(palette(ui).muted)).truncate(),
-                )
-                .on_hover_text(name);
-            }
-        });
-    }
-
-    pub(super) fn canvas_bar(&mut self, ui: &mut Ui) {
-        let wide = ui.available_width() > 500.;
-        ui.spacing_mut().item_spacing.x = 4.;
+        }
+        ui.separator();
         if action(
             ui,
             Icon::Grid,
             if wide { tr("label.grid") } else { "" },
-            "Toggle pixel grid  ·  G",
+            &format!("{} - G", tr("view.pixel_grid")),
             true,
             self.view.grid,
         )
@@ -290,7 +60,7 @@ impl PixelForgeApp {
             ui,
             Icon::Tile,
             if wide { tr("view.tile") } else { "" },
-            "Tile the canvas and wrap strokes across edges  ·  T",
+            &format!("{} - T", tr("view.tile")),
             true,
             self.view.tile,
         )
@@ -298,25 +68,16 @@ impl PixelForgeApp {
         {
             self.view.tile = !self.view.tile;
         }
-        for (i, icon, label, tip) in [
-            (
-                0,
-                Icon::MirrorX,
-                tr("view.mirror_x"),
-                "Reflect left and right",
-            ),
-            (
-                1,
-                Icon::MirrorY,
-                tr("view.mirror_y"),
-                "Reflect top and bottom",
-            ),
+        ui.separator();
+        for (i, icon, label) in [
+            (0, Icon::MirrorX, tr("view.mirror_x")),
+            (1, Icon::MirrorY, tr("view.mirror_y")),
         ] {
             if action(
                 ui,
                 icon,
                 if wide { label } else { "" },
-                tip,
+                label,
                 true,
                 self.mirror[i],
             )
@@ -326,11 +87,30 @@ impl PixelForgeApp {
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            #[cfg(feature = "builtin-ai")]
+            self.assistant_button(ui);
+            #[cfg(not(feature = "builtin-ai"))]
+            action(
+                ui,
+                Icon::Spark,
+                "AI",
+                "Built-in AI is coming soon. Use MCP to connect an external assistant.",
+                false,
+                false,
+            );
+            if self.sharing.button(ui) {
+                #[cfg(feature = "builtin-ai")]
+                {
+                    self.assistant.open = false;
+                }
+                self.hide_panels = false;
+            }
+            ui.separator();
             if action(
                 ui,
                 Icon::Fit,
                 tr("label.fit"),
-                "Center and fit  ·  Home",
+                &format!("{} - Home", tr("menu.fit_canvas")),
                 true,
                 false,
             )
@@ -342,7 +122,7 @@ impl PixelForgeApp {
                 ui,
                 Icon::ZoomIn,
                 "",
-                "Zoom in  ·  +",
+                "Zoom in - +",
                 self.view.zoom < pixelforge_renderer::MAX_ZOOM,
                 false,
             )
@@ -350,12 +130,12 @@ impl PixelForgeApp {
             {
                 self.view.step(1);
             }
-            ui.monospace(format!("{:2}×", self.view.zoom));
+            ui.monospace(format!("{:2}x", self.view.zoom));
             if action(
                 ui,
                 Icon::ZoomOut,
                 "",
-                "Zoom out  ·  −",
+                "Zoom out - -",
                 self.view.zoom > 1,
                 false,
             )
@@ -365,6 +145,7 @@ impl PixelForgeApp {
             }
         });
     }
+
     pub(super) fn inspector_panel(&mut self, ctx: &egui::Context, bar: Frame) {
         if self.sharing.open {
             return self.mcp_panel(ctx, bar);
@@ -398,21 +179,5 @@ impl PixelForgeApp {
                     self.layers_panel(ui);
                 }
             });
-    }
-    pub(super) fn language_menu(&mut self, ui: &mut Ui) {
-        let current = crate::i18n::language();
-        ui.menu_button(tr("menu.language"), |ui| {
-            for language in crate::i18n::Language::ALL {
-                if ui
-                    .selectable_label(language == current, language.name())
-                    .clicked()
-                {
-                    crate::i18n::set_language(language);
-                    crate::fonts::apply(ui.ctx(), language);
-                    self.translator = crate::i18n::Translator::new(language);
-                    ui.close();
-                }
-            }
-        });
     }
 }

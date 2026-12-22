@@ -18,6 +18,7 @@ fn heading(ui: &mut Ui, text: &str) {
 
 mod bars;
 mod layers;
+mod menus;
 mod selection;
 mod tools;
 
@@ -27,13 +28,18 @@ impl PixelForgeApp {
         let bar = Frame::NONE
             .fill(colors.panel)
             .inner_margin(Margin::symmetric(10, 8));
-        egui::TopBottomPanel::top("toolbar")
+        egui::TopBottomPanel::top("menu-bar")
             .frame(
                 bar.fill(colors.chrome)
-                    .inner_margin(Margin::symmetric(12, 7)),
+                    .inner_margin(Margin::symmetric(12, 4)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| self.menu_bar(ui));
+            });
+        egui::TopBottomPanel::top("toolbar")
+            .frame(bar.inner_margin(Margin::symmetric(12, 4)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| self.workspace_bar(ui));
             });
         egui::TopBottomPanel::bottom("status")
             .frame(
@@ -102,11 +108,6 @@ impl PixelForgeApp {
                 self.timeline_panel(ctx);
             }
         }
-        egui::TopBottomPanel::top("canvas-tools")
-            .frame(bar.inner_margin(Margin::symmetric(10, 5)))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| self.canvas_bar(ui));
-            });
     }
     fn inspector_visible(&self) -> bool {
         if self.sharing.open {

@@ -1,10 +1,34 @@
 use super::*;
 
+fn open_language_menu(
+    app: &mut PixelForgeApp,
+    ctx: &egui::Context,
+    size: [f32; 2],
+) -> egui::FullOutput {
+    let output = frame(app, ctx, size, vec![]);
+    click(
+        app,
+        ctx,
+        size,
+        bounds(&output, i18n::tr("menu.view")).center(),
+    );
+    let output = frame(app, ctx, size, vec![]);
+    click(
+        app,
+        ctx,
+        size,
+        bounds(&output, i18n::tr("menu.language")).center(),
+    );
+    frame(app, ctx, size, vec![])
+}
+
 #[test]
 fn every_language_has_a_name_code_and_translates_the_menu() {
     let keys = [
         "menu.file",
         "menu.edit",
+        "menu.image",
+        "menu.export",
         "menu.view",
         "menu.help",
         "menu.language",
@@ -13,6 +37,9 @@ fn every_language_has_a_name_code_and_translates_the_menu() {
         "menu.copy",
         "menu.paste",
         "view.layers",
+        "view.panels",
+        "view.guides",
+        "view.reference",
         "tool.pencil",
         "blend.multiply",
         "welcome.new",
@@ -58,10 +85,7 @@ fn language_menu_switches_the_ui_and_restores_english() {
     i18n::init_global(i18n::Language::English);
     let mut app = PixelForgeApp::new([8, 8]);
     frame(&mut app, &ctx, [1160., 780.], vec![]);
-    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
-    let language = bounds(&output, "Language").center();
-    click(&mut app, &ctx, [1160., 780.], language);
-    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = open_language_menu(&mut app, &ctx, [1160., 780.]);
     let vietnamese = bounds(&output, "Tiếng Việt").center();
     click(&mut app, &ctx, [1160., 780.], vietnamese);
     assert_eq!(i18n::language(), i18n::Language::Vietnamese);
@@ -71,7 +95,7 @@ fn language_menu_switches_the_ui_and_restores_english() {
 }
 
 #[test]
-fn language_menu_is_reachable_in_the_menu_bar_at_every_window_size() {
+fn language_menu_is_reachable_through_view_at_every_window_size() {
     let ctx = egui::Context::default();
     panels::theme(&ctx);
     i18n::init_global(i18n::Language::English);
@@ -80,12 +104,26 @@ fn language_menu_is_reachable_in_the_menu_bar_at_every_window_size() {
         for _ in 0..3 {
             frame(&mut app, &ctx, size, vec![]);
         }
-        let output = frame(&mut app, &ctx, size, vec![]);
+        let output = open_language_menu(&mut app, &ctx, size);
         let screen = Rect::from_min_size(Pos2::ZERO, size.into());
-        let language = bounds(&output, "Language");
-        assert!(
-            screen.contains_rect(language),
-            "Language menu at {language:?} is clipped at {size:?}"
+        for language in i18n::Language::ALL {
+            let entry = bounds(&output, language.name());
+            assert!(
+                screen.contains_rect(entry),
+                "{language:?} at {entry:?} is clipped at {size:?}"
+            );
+        }
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(Key::Escape, Modifiers::NONE)],
+        );
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(Key::Escape, Modifiers::NONE)],
         );
     }
 }
@@ -197,10 +235,7 @@ fn default_language_is_english_and_switching_does_not_persist() {
     assert_eq!(i18n::language(), i18n::Language::English);
     let mut app = PixelForgeApp::new([8, 8]);
     frame(&mut app, &ctx, [1160., 780.], vec![]);
-    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
-    let language = bounds(&output, "Language").center();
-    click(&mut app, &ctx, [1160., 780.], language);
-    let output = frame(&mut app, &ctx, [1160., 780.], vec![]);
+    let output = open_language_menu(&mut app, &ctx, [1160., 780.]);
     let vietnamese = bounds(&output, "Tiếng Việt").center();
     click(&mut app, &ctx, [1160., 780.], vietnamese);
     assert_eq!(i18n::language(), i18n::Language::Vietnamese);

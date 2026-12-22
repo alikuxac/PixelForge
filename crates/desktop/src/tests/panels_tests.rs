@@ -1,5 +1,125 @@
 use super::*;
 
+fn open_menu_path(
+    app: &mut PixelForgeApp,
+    ctx: &egui::Context,
+    size: [f32; 2],
+    path: &[&str],
+) -> egui::FullOutput {
+    for label in path {
+        let output = frame(app, ctx, size, vec![]);
+        click(app, ctx, size, bounds(&output, label).center());
+    }
+    frame(app, ctx, size, vec![])
+}
+
+#[test]
+fn navigation_and_workspace_actions_stay_separate_in_every_language_and_theme() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        for language in i18n::Language::ALL {
+            i18n::init_global(language);
+            let ctx = egui::Context::default();
+            panels::theme(&ctx);
+            ctx.set_theme(theme);
+            fonts::apply(&ctx, language);
+            let mut app = PixelForgeApp::new([32, 32]);
+            for size in [[820., 560.], [1100., 780.], [1280., 840.]] {
+                for _ in 0..3 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                let output = frame(&mut app, &ctx, size, vec![]);
+                let screen = Rect::from_min_size(Pos2::ZERO, size.into());
+                let mut previous = Rect::NOTHING;
+                for key in [
+                    "menu.file",
+                    "menu.edit",
+                    "menu.image",
+                    "menu.view",
+                    "menu.help",
+                ] {
+                    let rect = bounds(&output, i18n::tr(key));
+                    assert!(screen.contains_rect(rect), "{language:?} {key} {rect:?}");
+                    assert!(
+                        !previous.intersects(rect),
+                        "overlapping menus: {language:?}"
+                    );
+                    previous = rect;
+                }
+                let save = bounds(&output, i18n::tr("menu.save"));
+                let fit = bounds(&output, i18n::tr("label.fit"));
+                let mcp = bounds(&output, "MCP");
+                for rect in [save, fit, mcp] {
+                    assert!(screen.contains_rect(rect), "{language:?} {size:?} {rect:?}");
+                    assert!(rect.top() > previous.bottom());
+                    assert!(
+                        output.shapes.iter().any(|shape| {
+                            matches!(&shape.shape, Shape::Text(text)
+                            if text.visual_bounding_rect() == rect
+                                && shape.clip_rect.contains_rect(rect))
+                        }),
+                        "clipped action: {language:?} {size:?} {rect:?}"
+                    );
+                }
+                assert!(save.right() < fit.left() && fit.right() < mcp.left());
+                assert!(canvas_rect(&output).top() > fit.bottom());
+                assert_eq!(app.editor.revision(), 0);
+            }
+        }
+    }
+    i18n::init_global(i18n::Language::English);
+}
+
+#[test]
+fn reorganized_menus_open_image_export_and_panel_actions() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    i18n::init_global(i18n::Language::English);
+    let mut app = PixelForgeApp::new([32, 32]);
+    let size = [820., 560.];
+    frame(&mut app, &ctx, size, vec![]);
+    let output = open_menu_path(&mut app, &ctx, size, &["Image"]);
+    for key in [
+        "menu.resize_canvas",
+        "menu.scale_canvas",
+        "menu.adjust_color",
+        "menu.replace_color",
+        "menu.effects",
+    ] {
+        bounds(&output, i18n::tr(key));
+    }
+    click(
+        &mut app,
+        &ctx,
+        size,
+        bounds(&output, i18n::tr("menu.adjust_color")).center(),
+    );
+    assert!(matches!(app.dialog, Some(Dialog::AdjustColor(_))));
+    app.dialog = None;
+    let output = open_menu_path(&mut app, &ctx, size, &["File", "Export"]);
+    for key in [
+        "menu.export_png",
+        "menu.export_sheet",
+        "menu.export_gif",
+        "menu.export_apng",
+        "menu.custom_export",
+    ] {
+        bounds(&output, i18n::tr(key));
+    }
+    click(
+        &mut app,
+        &ctx,
+        size,
+        bounds(&output, i18n::tr("menu.export_sheet")).center(),
+    );
+    assert!(matches!(app.dialog, Some(Dialog::Sheet(_))));
+    app.dialog = None;
+    let output = open_menu_path(&mut app, &ctx, size, &["View", "Panels"]);
+    click(&mut app, &ctx, size, bounds(&output, "Colors").center());
+    assert!(!app.show_colors);
+    assert!(app.show_layers);
+    assert_eq!(app.editor.revision(), 0);
+}
+
 #[test]
 fn light_and_dark_themes_render_the_editor_at_compact_and_desktop_sizes() {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {

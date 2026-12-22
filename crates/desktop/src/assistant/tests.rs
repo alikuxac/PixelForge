@@ -84,9 +84,11 @@ fn panel_previews_each_frame_and_only_accept_writes_history() {
             app.editor.cel().get(Point::new(2, 0)),
             Some([255, 136, 0, 255])
         );
+        press(&mut app, "Edit");
         press(&mut app, "Undo");
         assert_eq!(app.editor.project(), original);
         assert!(!app.dirty() && !app.editor.can_undo());
+        press(&mut app, "Edit");
         press(&mut app, "Redo");
         assert_eq!(app.editor.frame_count(), 2);
     }

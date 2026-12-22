@@ -480,6 +480,7 @@ mod local_transport {
                 app.editor.cel().get(Point::new(2, 0)),
                 Some([255, 136, 0, 255])
             );
+            press(&mut app, "Edit");
             press(&mut app, "Undo");
             assert_eq!(app.editor.project(), original);
             assert!(!app.editor.can_undo() && app.editor.can_redo());

@@ -1,4 +1,4 @@
-use super::{ColorAdjust, CustomKind, Dialog, Output};
+use super::{CustomKind, Dialog, Output};
 use crate::PixelForgeApp;
 use crate::i18n::tr;
 use eframe::egui::{self, Ui};
@@ -8,7 +8,7 @@ use std::{fs::File, io::BufReader, path::Path};
 impl PixelForgeApp {
     pub fn file_menu(&mut self, ui: &mut Ui) {
         ui.menu_button(tr("menu.file"), |ui| {
-            let mut item = |text, shortcut| {
+            let item = |ui: &mut Ui, text, shortcut| {
                 let clicked = ui
                     .add(egui::Button::new(text).shortcut_text(crate::help::shortcut(shortcut)))
                     .clicked();
@@ -17,71 +17,69 @@ impl PixelForgeApp {
                 }
                 clicked
             };
-            if item(tr("menu.new_canvas"), "Ctrl+N") {
+            if item(ui, tr("menu.new_canvas"), "Ctrl+N") {
                 self.new_dialog();
             }
-            if item(tr("menu.open_import"), "Ctrl+O") {
+            if item(ui, tr("menu.open_import"), "Ctrl+O") {
                 self.open_dialog();
             }
-            if item(tr("menu.start_screen"), "") {
+            if item(ui, tr("menu.start_screen"), "") {
                 self.dialog = Some(Dialog::Welcome);
             }
-            if item(tr("menu.save"), "Ctrl+S") {
+            ui.separator();
+            if item(ui, tr("menu.save"), "Ctrl+S") {
                 self.save(false);
             }
-            if item(tr("menu.save_as"), "Ctrl+Shift+S") {
+            if item(ui, tr("menu.save_as"), "Ctrl+Shift+S") {
                 self.save(true);
             }
             ui.separator();
-            if ui.button(tr("menu.export_png")).clicked() {
-                ui.close();
-                self.export(Output::Png);
-            }
-            if ui.button(tr("menu.export_sheet")).clicked() {
-                ui.close();
-                self.dialog = Some(Dialog::Sheet(self.editor.frame_count().isqrt().max(1)));
-            }
-            if ui.button(tr("menu.export_gif")).clicked() {
-                ui.close();
-                self.export(Output::Gif);
-            }
-            if ui.button(tr("menu.export_apng")).clicked() {
-                ui.close();
-                self.export(Output::Apng);
-            }
-            if ui.button(tr("menu.custom_export")).clicked() {
-                ui.close();
-                let stem = self
-                    .files
-                    .source
-                    .as_deref()
-                    .and_then(Path::file_stem)
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("untitled");
-                let config = ExportConfig {
-                    naming: format!("{stem}-{{n}}"),
-                    ..Default::default()
-                };
-                self.dialog = Some(Dialog::CustomExport {
-                    kind: CustomKind::Png,
-                    config,
-                });
-            }
-            if ui.button(tr("menu.adjust_color")).clicked() {
-                ui.close();
-                self.dialog = Some(Dialog::AdjustColor(ColorAdjust::default()));
-            }
-            ui.separator();
-            if ui.button(tr("menu.reference_image")).clicked() {
-                ui.close();
-                self.load_reference();
-            }
-            if self.view.reference.is_some() && ui.button(tr("menu.remove_reference")).clicked() {
-                ui.close();
-                self.view.reference = None;
-                self.status = "Reference image removed".into();
-            }
+            ui.menu_button(tr("menu.export"), |ui| self.export_menu(ui));
         });
+    }
+
+    fn export_menu(&mut self, ui: &mut Ui) {
+        if ui
+            .add(
+                egui::Button::new(tr("menu.export_png"))
+                    .shortcut_text(crate::help::shortcut("Ctrl+E")),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.export(Output::Png);
+        }
+        if ui.button(tr("menu.export_sheet")).clicked() {
+            ui.close();
+            self.dialog = Some(Dialog::Sheet(self.editor.frame_count().isqrt().max(1)));
+        }
+        if ui.button(tr("menu.export_gif")).clicked() {
+            ui.close();
+            self.export(Output::Gif);
+        }
+        if ui.button(tr("menu.export_apng")).clicked() {
+            ui.close();
+            self.export(Output::Apng);
+        }
+        ui.separator();
+        if ui.button(tr("menu.custom_export")).clicked() {
+            ui.close();
+            let stem = self
+                .files
+                .source
+                .as_deref()
+                .and_then(Path::file_stem)
+                .and_then(|s| s.to_str())
+                .unwrap_or("untitled");
+            let config = ExportConfig {
+                naming: format!("{stem}-{{n}}"),
+                ..Default::default()
+            };
+            self.dialog = Some(Dialog::CustomExport {
+                kind: CustomKind::Png,
+                config,
+            });
+        }
     }
 
     pub fn new_dialog(&mut self) {
