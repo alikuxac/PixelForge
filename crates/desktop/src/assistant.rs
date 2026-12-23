@@ -2,6 +2,7 @@ use crate::review::{Decision, Review};
 use crate::theme::palette;
 use eframe::egui::{self, Align, Button, Layout, RichText, ScrollArea, TextEdit, Ui};
 use pixelforge_ai::agents::{AgentConfig, AgentTransport};
+use pixelforge_ai::models::Model;
 use pixelforge_ai::protocol::{Effort, Protocol};
 use pixelforge_ai::{MAX_PROMPT_CHARS, Proposal, Request};
 use pixelforge_engine::{EditTarget, Editor};
@@ -11,6 +12,7 @@ use tokio::{runtime::Runtime, sync::oneshot, task::AbortHandle};
 mod chat;
 mod commands;
 mod connection;
+mod models;
 mod panel;
 mod profiles;
 mod settings;
@@ -47,9 +49,9 @@ struct Settings {
     model: String,
     key_input: String,
     notice: String,
-    models: Vec<String>,
+    models: Vec<Model>,
     model_filter: String,
-    listing: Option<Job<Vec<String>>>,
+    listing: Option<Job<Vec<Model>>>,
     import: profiles::Import,
     connection: connection::Connection,
 }
@@ -166,7 +168,7 @@ impl Assistant {
         } else if self.review.is_some() {
             "Review"
         } else if self.pending.is_some() {
-            "AI…"
+            "AI\u{2026}"
         } else {
             "AI"
         }
@@ -222,7 +224,7 @@ impl Assistant {
             job: Job::start(&mut self.runtime, ctx, job)?,
         });
         let label = if self.share_once {
-            "You · artwork included"
+            "You \u{b7} artwork included"
         } else {
             "You"
         };
@@ -322,13 +324,11 @@ impl Assistant {
         if self.settings.compatible {
             ui.add(egui::Label::new(&self.settings.base_url).truncate())
                 .on_hover_text(&self.settings.base_url);
-            ui.add(egui::Label::new(&self.settings.model).truncate());
-            ui.small(format!(
-                "{} · effort {}",
-                self.settings.protocol.label(),
-                self.settings.effort.label()
-            ));
+            ui.small(self.settings.protocol.label());
         }
+        ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            self.settings.model_controls(ui, &mut self.runtime, true);
+        });
         let reserve = if self.pending.is_some() { 44. } else { 178. };
         ScrollArea::vertical()
             .id_salt("ai-chat")
@@ -339,7 +339,7 @@ impl Assistant {
                 if self.log.is_empty() {
                     ui.label("Describe a change and review the preview before applying it.");
                     ui.small(
-                        "Try “Draw a tiny orange campfire and animate the flame in four frames.”",
+                        "Try \u{201c}Draw a tiny orange campfire and animate the flame in four frames.\u{201d}",
                     );
                 }
                 for (label, text) in &self.log {
@@ -357,7 +357,7 @@ impl Assistant {
         if self.pending.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Generating…");
+                ui.label("Generating\u{2026}");
                 if ui.button("Cancel").clicked() {
                     self.pending = None;
                     self.message("Canceled", "No edits applied.");
@@ -378,7 +378,7 @@ impl Assistant {
                         .desired_width(f32::INFINITY)
                         .desired_rows(3)
                         .char_limit(MAX_PROMPT_CHARS)
-                        .hint_text("Describe a pixel edit…"),
+                        .hint_text("Describe a pixel edit\u{2026}"),
                 )
             })
             .inner;
@@ -392,7 +392,9 @@ impl Assistant {
                 can_send,
                 Button::new(label).min_size(egui::vec2(ui.available_width(), 26.)),
             )
-            .on_hover_text(crate::help::shortcut("Generate a preview  ·  Ctrl+Enter"))
+            .on_hover_text(crate::help::shortcut(
+                "Generate a preview  \u{b7}  Ctrl+Enter",
+            ))
             .clicked()
             || (can_send && shortcut)
         {

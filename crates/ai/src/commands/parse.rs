@@ -120,6 +120,30 @@ pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Resu
                 });
                 continue;
             }
+            Shade {
+                x,
+                y,
+                x2,
+                y2,
+                size,
+                amount,
+            } => {
+                ensure!(
+                    (1..=64).contains(&size),
+                    "Brush size must be between 1 and 64."
+                );
+                ensure!(
+                    (-100..=100).contains(&amount),
+                    "Shading must be between -100 and 100 percent."
+                );
+                draws.push(Command::Shade {
+                    from: point(x, y)?,
+                    to: point(x2, y2)?,
+                    size,
+                    amount,
+                });
+                continue;
+            }
             Line {
                 x,
                 y,
@@ -283,6 +307,37 @@ pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Resu
                 edits.push(Edit::AddLayer);
                 Edit::RenameLayer(name)
             }
+            AddScene3dLayer { name } => {
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::AddScene3dLayer);
+                Edit::RenameLayer(name)
+            }
+            AddTilemapLayer {
+                name,
+                tile_width,
+                tile_height,
+            } => {
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                edits.push(Edit::AddTilemapLayer {
+                    tile_size: [tile_width, tile_height],
+                });
+                Edit::RenameLayer(name)
+            }
+            ConvertToTilemap {
+                tile_width,
+                tile_height,
+            } => Edit::ConvertToTilemap {
+                tile_size: [tile_width, tile_height],
+            },
+            RasterizeLayer {} => Edit::RasterizeLayer,
+            SetScene3d { scene } => Edit::SetScene3d(scene),
+            SetTilemap { tilemap } => Edit::SetTilemap(tilemap),
+            PaintTileTerrain { samples, terrain } => Edit::PaintTileTerrain { samples, terrain },
+            PaintTileCells { cells, tile } => Edit::PaintTileCells { cells, tile },
             AddFrame {} => Edit::AddFrame,
             DuplicateFrame {} => Edit::DuplicateFrame,
             Duration { ms } => Edit::SetDuration(ms),
@@ -456,6 +511,43 @@ pub(crate) fn parse(text: &str, [width_canvas, height_canvas]: [u32; 2]) -> Resu
                     color: color(&c)?,
                     size,
                 }]));
+                continue;
+            }
+            TiledShade {
+                x,
+                y,
+                x2,
+                y2,
+                size,
+                amount,
+            } => {
+                ensure!(
+                    (1..=64).contains(&size),
+                    "Brush size must be between 1 and 64."
+                );
+                ensure!(
+                    (-100..=100).contains(&amount),
+                    "Shading must be between -100 and 100 percent."
+                );
+                let command = Command::Shade {
+                    from: tiled_point(x, y)?,
+                    to: tiled_point(x2, y2)?,
+                    size,
+                    amount,
+                };
+                if !draws.is_empty() {
+                    edits.push(Edit::Draw(std::mem::take(&mut draws)));
+                }
+                if let Some(Edit::DrawTiled(commands)) = edits.last_mut()
+                    && commands.last().is_some_and(|last| {
+                        matches!(last, Command::Shade { size: previous_size, amount: previous_amount, .. }
+                            if *previous_size == size && *previous_amount == amount)
+                    })
+                {
+                    commands.push(command);
+                } else {
+                    edits.push(Edit::DrawTiled(vec![command]));
+                }
                 continue;
             }
             TiledRectangle {

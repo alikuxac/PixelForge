@@ -19,7 +19,7 @@ fn multilayer_animation_round_trip_restores_the_editable_project() -> Result<()>
         to: Point::new(6, 2),
         color: palette[1],
     }])?;
-    editor.edit(&Edit::RenameLayer("翼".into()))?;
+    editor.edit(&Edit::RenameLayer("\u{7ffc}".into()))?;
     editor.edit(&Edit::SetOpacity(120))?;
     editor.edit(&Edit::DuplicateFrame)?;
     editor.edit(&Edit::SetDuration(245))?;
@@ -72,7 +72,7 @@ fn malformed_or_forward_incompatible_archive_never_opens() -> Result<()> {
     archive.by_name("project.json")?.read_to_string(&mut json)?;
     let meta: serde_json::Value = serde_json::from_str(&json)?;
     for (field, value) in [
-        ("/version", 2u32),
+        ("/version", 3u32),
         ("/active_frame", 1),
         ("/width", 0),
         ("/frames/0/duration_ms", 0),

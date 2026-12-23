@@ -1,10 +1,11 @@
-use crate::{BlendMode, Cel, LayerInfo, Point, Rgba};
+use crate::{BlendMode, Cel, LayerContent, LayerInfo, Point, Rgba};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Layer {
     pub(super) info: Arc<LayerInfo>,
     pub(super) cel: Arc<Cel>,
+    pub(super) content: Arc<LayerContent>,
     pub(super) cel_opacity: u8,
 }
 
@@ -20,6 +21,7 @@ impl Layer {
                 clipped: false,
             }),
             cel: Arc::new(cel),
+            content: Arc::new(LayerContent::Raster),
             cel_opacity: 255,
         }
     }
@@ -50,6 +52,9 @@ impl Layer {
     }
     pub fn cel(&self) -> &Cel {
         &self.cel
+    }
+    pub fn content(&self) -> &LayerContent {
+        &self.content
     }
 }
 

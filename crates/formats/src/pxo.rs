@@ -261,6 +261,7 @@ impl PxoCel {
         let pixels = bytes.as_chunks::<4>().0.to_vec();
         let cel = Cel::from_pixels(width, height, offset, pixels)?;
         Ok(FrameCel {
+            content: Default::default(),
             cel: cel.into(),
             opacity: opacity(self.opacity)?,
         })
@@ -271,7 +272,7 @@ fn pixel_count(width: u32, height: u32) -> Result<usize> {
     let count = u64::from(width) * u64::from(height);
     ensure!(
         (1..=MAX_CEL_PIXELS as u64).contains(&count),
-        "Invalid PXO dimensions {width}×{height}"
+        "Invalid PXO dimensions {width}\u{d7}{height}"
     );
     Ok(count as usize)
 }

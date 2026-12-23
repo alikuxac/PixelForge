@@ -8,17 +8,58 @@ use serde::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    process::Command,
+    process::{Child, Command},
     time::timeout,
 };
 
 const MAX_MESSAGE: u64 = 4 * 1024 * 1024;
+const MAX_MODELS: usize = 4096;
+const MAX_MODEL_PAGES: usize = 32;
 
 pub async fn generate(
     prompt: &str,
     schema: &Value,
+    model: Option<&str>,
     effort: crate::protocol::Effort,
 ) -> Result<String> {
+    let (dir, mut child) = start_server()?;
+    let mut rpc = Rpc {
+        reader: BufReader::new(child.stdout.take().context("Missing Codex output pipe")?)
+            .take(16 * MAX_MESSAGE),
+        writer: child.stdin.take().context("Missing Codex input pipe")?,
+    };
+    let result = timeout(
+        Duration::from_secs(180),
+        rpc.propose_with_options(dir.path(), prompt, schema, model, effort),
+    )
+    .await;
+    drop(rpc);
+    stop_server(&mut child).await;
+    result.context("Codex timed out after three minutes")?
+}
+
+/// Read the active Codex provider's model catalog without sending a prompt.
+pub async fn list_models() -> Result<Vec<crate::models::Model>> {
+    let (_dir, mut child) = start_server()?;
+    let mut rpc = Rpc {
+        reader: BufReader::new(child.stdout.take().context("Missing Codex output pipe")?)
+            .take(16 * MAX_MESSAGE),
+        writer: child.stdin.take().context("Missing Codex input pipe")?,
+    };
+    let result = timeout(Duration::from_secs(30), rpc.models()).await;
+    drop(rpc);
+    stop_server(&mut child).await;
+    result.context("Codex model discovery timed out")?
+}
+
+async fn stop_server(child: &mut Child) {
+    if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+}
+
+fn start_server() -> Result<(tempfile::TempDir, Child)> {
     let dir = tempfile::Builder::new().prefix("pixelforge-").tempdir()?;
     let mut command = Command::new(codex_program());
     #[cfg(windows)]
@@ -40,31 +81,14 @@ pub async fn generate(
     ] {
         command.args(["-c", setting]);
     }
-    if effort != crate::protocol::Effort::Off {
-        command.args(["-c", &format!("model_reasoning_effort={}", effort.label())]);
-    }
-    let mut child = command
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .context("Could not start Codex. Check that the Codex CLI is on PATH.")?;
-    let mut rpc = Rpc {
-        reader: BufReader::new(child.stdout.take().context("Missing Codex output pipe")?)
-            .take(16 * MAX_MESSAGE),
-        writer: child.stdin.take().context("Missing Codex input pipe")?,
-    };
-    let result = timeout(
-        Duration::from_secs(180),
-        rpc.propose(dir.path(), prompt, schema),
-    )
-    .await;
-    drop(rpc);
-    if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
-        let _ = child.kill().await;
-    }
-    result.context("Codex timed out after three minutes")?
+    Ok((dir, child))
 }
 
 fn codex_program() -> std::path::PathBuf {
@@ -118,6 +142,75 @@ struct Rpc<R, W> {
 }
 
 impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
+    async fn initialize(&mut self) -> Result<()> {
+        self.call::<IgnoredAny>(
+            1,
+            "initialize",
+            json!({
+                "clientInfo":{"name":"pixelforge", "version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":true}
+            }),
+        )
+        .await?;
+        self.send(json!({"method":"initialized"})).await
+    }
+
+    async fn models(&mut self) -> Result<Vec<crate::models::Model>> {
+        self.initialize().await?;
+        let mut models = Vec::new();
+        let mut cursors = std::collections::BTreeSet::new();
+        let mut cursor = Value::Null;
+        for page in 0..MAX_MODEL_PAGES {
+            let result: Value = self
+                .call(
+                    page as u32 + 2,
+                    "model/list",
+                    json!({"cursor":cursor, "limit":100, "includeHidden":false}),
+                )
+                .await?;
+            let entries = result["data"]
+                .as_array()
+                .context("Invalid Codex model catalog")?;
+            for entry in entries {
+                if entry["hidden"] == true {
+                    continue;
+                }
+                let id = entry["model"]
+                    .as_str()
+                    .or_else(|| entry["id"].as_str())
+                    .filter(|id| {
+                        !id.is_empty() && id.len() <= 256 && !id.contains(char::is_control)
+                    })
+                    .context("Invalid Codex model name")?;
+                let efforts = entry["supportedReasoningEfforts"].as_array().map(|levels| {
+                    levels
+                        .iter()
+                        .filter_map(|level| level["reasoningEffort"].as_str())
+                        .filter_map(|level| crate::protocol::Effort::parse(level).ok())
+                        .collect()
+                });
+                models.push(crate::models::Model {
+                    id: id.to_owned(),
+                    name: entry["displayName"].as_str().unwrap_or(id).to_owned(),
+                    description: entry["description"].as_str().unwrap_or_default().to_owned(),
+                    efforts,
+                });
+                ensure!(models.len() <= MAX_MODELS, "Codex returned too many models");
+            }
+            match &result["nextCursor"] {
+                Value::Null => {
+                    let mut ids = std::collections::BTreeSet::new();
+                    models.retain(|model| ids.insert(model.id.clone()));
+                    return Ok(models);
+                }
+                Value::String(next) if !next.is_empty() && cursors.insert(next.clone()) => {
+                    cursor = json!(next)
+                }
+                _ => bail!("Invalid or repeated Codex model cursor"),
+            }
+        }
+        bail!("Codex model catalog exceeds the page limit")
+    }
     async fn send(&mut self, message: Value) -> Result<()> {
         let mut line = serde_json::to_vec(&message)?;
         line.push(b'\n');
@@ -184,17 +277,21 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
         }
     }
 
+    #[cfg(test)]
     async fn propose(&mut self, cwd: &Path, prompt: &str, schema: &Value) -> Result<String> {
-        self.call::<IgnoredAny>(
-            1,
-            "initialize",
-            json!({
-                "clientInfo":{"name":"pixelforge", "version":env!("CARGO_PKG_VERSION")},
-                "capabilities":{"experimentalApi":true}
-            }),
-        )
-        .await?;
-        self.send(json!({"method":"initialized"})).await?;
+        self.propose_with_options(cwd, prompt, schema, None, crate::protocol::Effort::Off)
+            .await
+    }
+
+    async fn propose_with_options(
+        &mut self,
+        cwd: &Path,
+        prompt: &str,
+        schema: &Value,
+        model: Option<&str>,
+        effort: crate::protocol::Effort,
+    ) -> Result<String> {
+        self.initialize().await?;
         let settings: ConfigRead = self
             .call(2, "config/read", json!({"includeLayers":false}))
             .await?;
@@ -204,11 +301,19 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
             .into_keys()
             .map(|name| (name, json!({"enabled":false})))
             .collect();
-        let thread: Value = self.call(3, "thread/start", json!({
+        let mut thread_params = json!({
             "cwd":cwd, "ephemeral":true, "sandbox":"read-only", "approvalPolicy":"never",
             "environments":[], "config":{"mcp_servers":disabled},
             "baseInstructions":"Return only pixel art editing commands matching the output schema. Use only the supplied text. Never call tools."
-        })).await?;
+        });
+        if let Some(model) = model.filter(|model| !model.trim().is_empty()) {
+            ensure!(
+                model.len() <= 256 && !model.contains(char::is_control),
+                "Invalid Codex model"
+            );
+            thread_params["model"] = json!(model);
+        }
+        let thread: Value = self.call(3, "thread/start", thread_params).await?;
         let thread_id = thread["thread"]["id"]
             .as_str()
             .context("Missing Codex thread ID")?;
@@ -250,9 +355,13 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
                 _ => bail!("Invalid or repeated Codex MCP server cursor"),
             }
         }
-        let start: Value = self.call(id, "turn/start", json!({
+        let mut turn_params = json!({
             "threadId":thread_id, "input":[{"type":"text", "text":prompt}], "outputSchema":schema
-        })).await?;
+        });
+        if effort != crate::protocol::Effort::Off {
+            turn_params["effort"] = json!(effort.label());
+        }
+        let start: Value = self.call(id, "turn/start", turn_params).await?;
         let turn_id = start["turn"]["id"]
             .as_str()
             .context("Missing Codex turn ID")?;

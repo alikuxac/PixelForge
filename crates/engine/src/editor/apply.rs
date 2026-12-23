@@ -3,6 +3,7 @@ use super::color::{
 };
 use super::frames::{copied_layer_name, delete_frame, insert_frame, merge_frames};
 use super::raster::{render_batch, render_tiled_batch};
+use super::structured::apply_structured;
 use super::{DocumentState, Edit, Layer, RasterWork};
 use crate::{
     Cel, EngineError, MAX_DOCUMENT_PIXELS, MAX_LAYERS, MAX_TAGS, Point, Selection, Transform,
@@ -37,7 +38,26 @@ pub(super) fn apply_edit(
     if !layer.visible() && edit.writes_pixels() {
         return Err(EngineError::HiddenLayer);
     }
+    if edit.writes_raster() && !layer.content.is_raster() {
+        return Err(EngineError::WrongLayerType);
+    }
+    if matches!(
+        edit,
+        Edit::Crop { .. } | Edit::ResizeCanvas { .. } | Edit::ScaleCanvas { .. }
+    ) {
+        state.require_raster_layers()?;
+    }
     match edit {
+        Edit::AddScene3dLayer
+        | Edit::AddTilemapLayer { .. }
+        | Edit::ConvertToTilemap { .. }
+        | Edit::RasterizeLayer
+        | Edit::SetScene3d(_)
+        | Edit::SetTilemap(_)
+        | Edit::PaintTileTerrain { .. }
+        | Edit::PaintTileCells { .. } => {
+            apply_structured(state, edit, work)?;
+        }
         Edit::Draw(commands) => {
             let cel = render_batch(layer, commands, selection.as_ref(), state.canvas, work)?;
             state.replace_active(cel)?;
@@ -159,6 +179,7 @@ pub(super) fn apply_edit(
                 let mut entry = new.clone();
                 if duplicate {
                     entry.cel = layers[active].cel.clone();
+                    entry.content = layers[active].content.clone();
                     entry.cel_opacity = layers[active].cel_opacity;
                 }
                 layers.insert(active + 1, entry);

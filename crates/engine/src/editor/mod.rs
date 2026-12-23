@@ -6,6 +6,7 @@ mod edit;
 mod frames;
 mod layer;
 mod raster;
+mod structured;
 
 pub use batch::{EditPreview, EditSnapshot, EditTarget, PreparedBatch};
 pub use color::{adjust_brightness_contrast, adjust_color_balance, adjust_hue_saturation};
@@ -119,6 +120,27 @@ impl DocumentState {
         self.all_layers().map(|layer| layer.cel.pixels.len()).sum()
     }
 
+    fn require_raster_layers(&self) -> Result<(), EngineError> {
+        if self.all_layers().any(|layer| !layer.content.is_raster()) {
+            return Err(EngineError::WrongLayerType);
+        }
+        Ok(())
+    }
+
+    fn check_retained_budget(&self) -> Result<(), EngineError> {
+        let mut work = RasterWork::default();
+        for layer in self.all_layers() {
+            work.charge(layer.content.estimated_work(self.canvas)?)?;
+        }
+        let bytes = self.all_layers().fold(0usize, |bytes, layer| {
+            bytes.saturating_add(layer.content.heap_bytes())
+        });
+        if bytes > MAX_HISTORY_BYTES {
+            return Err(EngineError::HistoryLimit);
+        }
+        Ok(())
+    }
+
     fn check_active_size(&self, cel: &Cel) -> Result<(), EngineError> {
         let previous = self.layers()[self.active_layer].cel.pixels.len();
         if cel.pixels.len() > previous
@@ -186,6 +208,7 @@ impl Editor {
                     .map(|(i, entry)| Layer {
                         info: infos[i].clone(),
                         cel: entry.cel,
+                        content: entry.content,
                         cel_opacity: entry.opacity,
                     })
                     .collect();
@@ -240,6 +263,7 @@ impl Editor {
                         .iter()
                         .map(|layer| FrameCel {
                             cel: layer.cel.clone(),
+                            content: layer.content.clone(),
                             opacity: layer.cel_opacity,
                         })
                         .collect(),
@@ -454,6 +478,9 @@ impl Editor {
         let mut state = self.state.clone();
         let mut selection = self.selection.clone();
         apply_edit(&mut state, &mut selection, edit, &mut RasterWork::default())?;
+        if edit.changes_retained() {
+            state.check_retained_budget()?;
+        }
         if matches!(
             edit,
             Edit::DeleteLayer | Edit::DeleteFrame | Edit::MergeDown
@@ -537,6 +564,10 @@ fn history_cost(
             .map(|f| Arc::as_ptr(&f.layers))
             .collect();
         let mut pixels: HashSet<_> = other.all_layers().map(|l| Arc::as_ptr(&l.cel)).collect();
+        let mut contents: HashSet<_> = other
+            .all_layers()
+            .map(|l| Arc::as_ptr(&l.content))
+            .collect();
         let mut bytes = 0;
         for frame in &state.frames {
             if layers.insert(Arc::as_ptr(&frame.layers)) {
@@ -544,6 +575,9 @@ fn history_cost(
                 for layer in frame.layers.iter() {
                     if pixels.insert(Arc::as_ptr(&layer.cel)) {
                         bytes += layer.cel.pixels.len() * size_of::<Rgba>();
+                    }
+                    if contents.insert(Arc::as_ptr(&layer.content)) {
+                        bytes = bytes.saturating_add(layer.content.heap_bytes());
                     }
                 }
             }
@@ -559,7 +593,7 @@ fn history_cost(
     });
     let frames = (before.frames.len() + after.frames.len()) * size_of::<TimelineFrame>();
     if let [edit] = edits
-        && (edit.writes_pixels() || matches!(edit, Edit::SetCelOpacity(_)))
+        && (edit.writes_raster() || matches!(edit, Edit::SetCelOpacity(_)))
     {
         let cost = |state: &DocumentState| {
             let layers = &state.frames[state.active_frame].layers;

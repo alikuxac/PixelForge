@@ -1,6 +1,6 @@
 use super::heading;
 use crate::theme::palette;
-use crate::{PixelForgeApp, TOOLS, i18n::tr, icons::Icon};
+use crate::{PixelForgeApp, TOOLS, Tool, i18n::tr, icons::Icon};
 use eframe::egui::{self, Align2, FontId, Rect, Sense, Ui, vec2};
 
 impl PixelForgeApp {
@@ -112,5 +112,48 @@ impl PixelForgeApp {
             ui.label(tr("label.tolerance"));
             ui.add(egui::DragValue::new(&mut self.tolerance).range(0..=255));
         });
+        if self.tools.contains(&Tool::Shade) {
+            ui.separator();
+            ui.strong("Shading");
+            ui.horizontal(|ui| {
+                ui.label("Strength");
+                ui.add(
+                    egui::DragValue::new(&mut self.shade_amount)
+                        .range(1..=100)
+                        .suffix("%"),
+                );
+            });
+            ui.small("Left lightens, right darkens.");
+            ui.small("Keeps transparency.");
+        }
+        if self.tools.contains(&Tool::IsometricBox) {
+            ui.separator();
+            ui.strong("Isometric box");
+            ui.small("Drag the box bounds.");
+            ui.horizontal(|ui| {
+                ui.label("Roof depth");
+                ui.add(
+                    egui::DragValue::new(&mut self.iso_depth)
+                        .range(10..=45)
+                        .suffix("%"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Face shade");
+                ui.add(
+                    egui::DragValue::new(&mut self.iso_shading)
+                        .range(0..=100)
+                        .suffix("%"),
+                );
+            });
+            ui.small("Enable Filled shapes for shaded faces.");
+        }
+        if self.tools.contains(&Tool::Zoom) {
+            ui.small("Zoom: left in, right out at the pointer.");
+        }
+        if self.tools.contains(&Tool::Pan) {
+            ui.small("Pan: drag with the assigned button.");
+        }
+        self.structured_tools(ui);
     }
 }

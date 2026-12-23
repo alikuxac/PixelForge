@@ -1,6 +1,7 @@
 use crate::{
-    BlendMode, Cel, EngineError, MAX_DOCUMENT_PIXELS, MAX_DURATION_MS, MAX_FRAMES,
-    MAX_LAYER_NAME_CHARS, MAX_LAYERS, MAX_TAGS, Point, validate_dimensions,
+    BlendMode, Cel, EngineError, LayerContent, MAX_DOCUMENT_PIXELS, MAX_DURATION_MS, MAX_FRAMES,
+    MAX_HISTORY_BYTES, MAX_LAYER_NAME_CHARS, MAX_LAYERS, MAX_RASTER_WORK_PER_BATCH, MAX_TAGS,
+    Point, validate_dimensions,
 };
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ pub struct LayerInfo {
 pub struct FrameCel {
     pub cel: Arc<Cel>,
     pub opacity: u8,
+    pub content: Arc<LayerContent>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -89,15 +91,51 @@ impl Project {
             tag.validate(self.frames.len())?;
         }
         let mut pixels = 0;
+        let mut retained_bytes = 0usize;
+        let mut retained_work = 0u64;
         for frame in &self.frames {
             validate_duration(frame.duration_ms)?;
             if frame.cels.len() != self.layers.len() {
                 return Err(EngineError::InvalidCelCount);
             }
-            for entry in &frame.cels {
+            for (index, entry) in frame.cels.iter().enumerate() {
+                entry.content.validate([self.width, self.height])?;
+                let first = &self.frames[0].cels[index].content;
+                if !entry.content.same_kind(first) {
+                    return Err(EngineError::WrongLayerType);
+                }
+                if let (LayerContent::Tilemap(a), LayerContent::Tilemap(b)) =
+                    (entry.content.as_ref(), first.as_ref())
+                    && !a.same_tileset(b)
+                {
+                    return Err(EngineError::InvalidTilemap);
+                }
+                retained_work = retained_work
+                    .saturating_add(entry.content.estimated_work([self.width, self.height])?);
+                if retained_work > MAX_RASTER_WORK_PER_BATCH {
+                    return Err(EngineError::RasterWorkLimitExceeded {
+                        estimated: retained_work,
+                        maximum: MAX_RASTER_WORK_PER_BATCH,
+                    });
+                }
+                retained_bytes = retained_bytes.saturating_add(entry.content.heap_bytes());
+                if retained_bytes > MAX_HISTORY_BYTES {
+                    return Err(EngineError::HistoryLimit);
+                }
                 pixels += entry.cel.pixels().len();
                 if pixels > MAX_DOCUMENT_PIXELS {
                     return Err(EngineError::LayerLimit);
+                }
+            }
+        }
+        // Validate every allocation and aggregate regeneration budget before
+        // rasterizing caches from an untrusted project manifest.
+        for frame in &self.frames {
+            for entry in &frame.cels {
+                if !entry.content.is_raster()
+                    && entry.content.render([self.width, self.height])? != *entry.cel
+                {
+                    return Err(EngineError::WrongLayerType);
                 }
             }
         }

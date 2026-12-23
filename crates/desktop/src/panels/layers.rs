@@ -24,6 +24,18 @@ impl PixelForgeApp {
                 {
                     self.apply(Edit::AddLayer);
                 }
+                ui.menu_button("New type", |ui| {
+                    if ui.button("3D layer").clicked() {
+                        self.apply(Edit::AddScene3dLayer);
+                        self.tools[0] = crate::Tool::Shape3d;
+                        ui.close();
+                    }
+                    if ui.button("Tilemap layer").clicked() {
+                        self.apply(Edit::AddTilemapLayer { tile_size: [8, 8] });
+                        self.tools[0] = crate::Tool::TileProperties;
+                        ui.close();
+                    }
+                });
             });
         });
         let active = self.editor.active_layer();

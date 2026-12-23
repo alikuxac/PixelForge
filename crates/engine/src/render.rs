@@ -1,7 +1,45 @@
 use crate::command::shift_command;
 use crate::{Cel, Command, Point, Rgba, Selection};
 
+mod shading;
+mod tiled;
+
+pub(crate) fn render_commands(
+    cel: &mut Cel,
+    commands: &[Command],
+    selection: Option<&Selection>,
+    tiled: bool,
+    canvas: [u32; 2],
+) {
+    let mut shading = shading::ShadingPass::default();
+    for &command in commands {
+        if matches!(command, Command::Shade { .. }) {
+            shading.draw(cel, command, selection, tiled, canvas);
+        } else {
+            shading.reset();
+            if tiled {
+                render_tiled_command(cel, command, selection);
+            } else {
+                render_command(cel, command, selection, canvas);
+            }
+        }
+    }
+}
+
 pub(crate) fn render_tiled_command(cel: &mut Cel, command: Command, selection: Option<&Selection>) {
+    if matches!(command, Command::Shade { .. }) {
+        shading::ShadingPass::default().draw(
+            cel,
+            command,
+            selection,
+            true,
+            [cel.width, cel.height],
+        );
+        return;
+    }
+    if tiled::render(cel, command, selection) {
+        return;
+    }
     let (width, height) = (cel.width as i64, cel.height as i64);
     if let Command::Fill {
         at,
@@ -12,9 +50,25 @@ pub(crate) fn render_tiled_command(cel: &mut Cel, command: Command, selection: O
         flood_fill_tiled(cel, at, color, tolerance, selection);
         return;
     }
+    let anchor = match command {
+        Command::Ellipse { from, .. }
+        | Command::Curve { from, .. }
+        | Command::Gradient { from, .. } => from,
+        _ => Point::default(),
+    };
+    let command = shift_command(
+        command,
+        -i64::from(anchor.x).div_euclid(width) * width,
+        -i64::from(anchor.y).div_euclid(height) * height,
+    );
     for oy in [-height, 0, height] {
         for ox in [-width, 0, width] {
-            render_command(cel, shift_command(command, ox as i32, oy as i32), selection);
+            render_command(
+                cel,
+                shift_command(command, ox, oy),
+                selection,
+                [cel.width, cel.height],
+            );
         }
     }
 }
@@ -66,7 +120,12 @@ pub(crate) fn flood_fill_tiled(
     }
 }
 
-pub(crate) fn render_command(cel: &mut Cel, command: Command, selection: Option<&Selection>) {
+pub(crate) fn render_command(
+    cel: &mut Cel,
+    command: Command,
+    selection: Option<&Selection>,
+    canvas: [u32; 2],
+) {
     match command {
         Command::Line { from, to, color } => draw_line(cel, from, to, color, selection),
         Command::Brush {
@@ -75,6 +134,9 @@ pub(crate) fn render_command(cel: &mut Cel, command: Command, selection: Option<
             color,
             size,
         } => draw_brush(cel, from, to, color, size, selection),
+        Command::Shade { .. } => {
+            shading::ShadingPass::default().draw(cel, command, selection, false, canvas);
+        }
         Command::Rectangle {
             from,
             to,

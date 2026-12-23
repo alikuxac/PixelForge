@@ -4,6 +4,8 @@ use pixelforge_engine::{
     Combine, Command, Edit, MAX_COMMANDS_PER_BATCH, Point, Rgba, Selection, Transform, line_points,
 };
 
+mod isometric;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Pencil,
@@ -25,9 +27,15 @@ pub enum Tool {
     Curve,
     PolygonSelect,
     PaintSelect,
+    Shade,
+    IsometricBox,
+    Zoom,
+    Pan,
+    Shape3d,
+    TileProperties,
 }
 
-pub const TOOLS: [(Tool, &str, Key); 19] = [
+pub const TOOLS: [(Tool, &str, Key); 25] = [
     (Tool::Pencil, "Pencil", Key::P),
     (Tool::Eraser, "Eraser", Key::E),
     (Tool::Fill, "Bucket", Key::B),
@@ -47,6 +55,12 @@ pub const TOOLS: [(Tool, &str, Key); 19] = [
     (Tool::Curve, "Curve", Key::D),
     (Tool::PolygonSelect, "Polygon select", Key::H),
     (Tool::PaintSelect, "Paint select", Key::J),
+    (Tool::Shade, "Shading", Key::Y),
+    (Tool::IsometricBox, "Iso box", Key::A),
+    (Tool::Zoom, "Zoom", Key::Z),
+    (Tool::Pan, "Pan", Key::F2),
+    (Tool::Shape3d, "3D shape edit", Key::F5),
+    (Tool::TileProperties, "Tile properties", Key::F6),
 ];
 
 const MAX_LASSO_POINTS: usize = 4096;
@@ -100,6 +114,20 @@ impl CropRegion {
 }
 
 impl Tool {
+    pub fn continuous_tiles(self) -> bool {
+        matches!(
+            self,
+            Self::Pencil
+                | Self::Eraser
+                | Self::Shade
+                | Self::Line
+                | Self::Rect
+                | Self::Ellipse
+                | Self::Gradient
+                | Self::IsometricBox
+        )
+    }
+
     pub fn name(self) -> &'static str {
         TOOLS.iter().find(|row| row.0 == self).unwrap().1
     }
@@ -118,20 +146,37 @@ pub struct Gesture {
     path: Vec<Point>,
     brush_size: u32,
     tolerance: u8,
+    shade_amount: i16,
     tile: bool,
+    tile_origin: Point,
     paint: Option<Selection>,
+    structured: Option<crate::structured::Stroke>,
 }
 
 impl Gesture {
     pub fn update(&mut self, point: Option<Point>) {
+        let point = point
+            .map(|point| Point::new(point.x - self.tile_origin.x, point.y - self.tile_origin.y));
         if let Some(point) = point {
             self.current = point;
-            if matches!(self.tool, Tool::Pencil | Tool::Eraser)
+            if let Some(stroke) = &mut self.structured {
+                stroke.update(self.last.unwrap_or(point), point);
+                self.last = Some(point);
+                return;
+            }
+            if matches!(self.tool, Tool::Pencil | Tool::Eraser | Tool::Shade)
                 && self.last != Some(point)
                 && self.stroke.len() <= MAX_COMMANDS_PER_BATCH
             {
                 let (from, to) = (self.last.unwrap_or(point), point);
-                self.stroke.push(if self.brush_size <= 1 {
+                self.stroke.push(if self.tool == Tool::Shade {
+                    Command::Shade {
+                        from,
+                        to,
+                        size: self.brush_size,
+                        amount: self.shade_amount,
+                    }
+                } else if self.brush_size <= 1 {
                     Command::Line {
                         from,
                         to,
@@ -182,6 +227,9 @@ impl Gesture {
     }
 
     pub fn edit(&self, document: &Document) -> Option<Edit> {
+        if let Some(stroke) = &self.structured {
+            return stroke.edit(document, self.anchor, self.current);
+        }
         let (from, to, color, filled) = (self.anchor, self.current, self.color, document.filled);
         let commands = match self.tool {
             Tool::Select
@@ -194,6 +242,10 @@ impl Gesture {
             | Tool::Pick
             | Tool::Text
             | Tool::Crop
+            | Tool::Zoom
+            | Tool::Pan
+            | Tool::Shape3d
+            | Tool::TileProperties
             | Tool::Curve => {
                 return None;
             }
@@ -231,7 +283,15 @@ impl Gesture {
                 end: self.color2,
                 dither: document.dither,
             }],
-            Tool::Pencil | Tool::Eraser => self.stroke.clone(),
+            Tool::IsometricBox => isometric::commands(
+                from,
+                to,
+                color,
+                filled,
+                document.iso_depth,
+                document.iso_shading,
+            ),
+            Tool::Pencil | Tool::Eraser | Tool::Shade => self.stroke.clone(),
         };
         let commands = mirror(commands, document.size, self.mirror);
         Some(if self.tile {
@@ -278,6 +338,29 @@ fn mirror(mut commands: Vec<Command>, size: [u32; 2], axes: [bool; 2]) -> Vec<Co
                     color,
                     size,
                 }),
+                Command::Shade {
+                    from,
+                    to,
+                    size,
+                    amount,
+                } => {
+                    // An even stamp extends one pixel farther toward the negative
+                    // axis, so reflect its footprint rather than only its center.
+                    let reflect_stamp = |point| {
+                        let mut point = reflect(point);
+                        if size.is_multiple_of(2) {
+                            point.x += i32::from(x);
+                            point.y += i32::from(y);
+                        }
+                        point
+                    };
+                    commands.push(Command::Shade {
+                        from: reflect_stamp(from),
+                        to: reflect_stamp(to),
+                        size,
+                        amount,
+                    });
+                }
                 Command::Rectangle {
                     from,
                     to,
@@ -381,7 +464,7 @@ impl Document {
                 }
                 return;
             }
-            Tool::Text => {
+            Tool::Text | Tool::Zoom | Tool::Pan => {
                 return;
             }
             Tool::Select
@@ -406,12 +489,32 @@ impl Document {
             self.colors.get(slot)
         };
         let color2 = self.colors.get(1 - slot);
+        let structured = self.structured_stroke(tool, button, point);
+        if structured.is_none()
+            && (matches!(tool, Tool::Shape3d | Tool::TileProperties)
+                || (matches!(tool, Tool::Pencil | Tool::Eraser)
+                    && matches!(
+                        self.layer().content(),
+                        pixelforge_engine::LayerContent::Tilemap(_)
+                    )))
+        {
+            return;
+        }
+        let tile_origin = if structured.is_none() && self.view.tile && tool.continuous_tiles() {
+            Point::new(
+                point.x.div_euclid(self.size[0] as i32) * self.size[0] as i32,
+                point.y.div_euclid(self.size[1] as i32) * self.size[1] as i32,
+            )
+        } else {
+            Point::default()
+        };
+        let anchor = Point::new(point.x - tile_origin.x, point.y - tile_origin.y);
         let mut gesture = Gesture {
             tool,
             button,
             mirror,
-            anchor: point,
-            current: point,
+            anchor,
+            current: anchor,
             color,
             color2,
             last: None,
@@ -419,8 +522,11 @@ impl Document {
             path: Vec::new(),
             brush_size: self.brush_size,
             tolerance: self.tolerance,
+            shade_amount: i16::from(self.shade_amount) * if slot == 0 { 1 } else { -1 },
             tile: self.view.tile,
+            tile_origin,
             paint: None,
+            structured,
         };
         gesture.update(Some(point));
         self.gesture = Some(gesture);
@@ -433,6 +539,14 @@ impl Document {
         let Some(gesture) = self.gesture.take() else {
             return;
         };
+        if gesture
+            .structured
+            .as_ref()
+            .is_some_and(|stroke| stroke.exceeded_limit())
+        {
+            self.status = "Stroke exceeds the edit limit; paint a smaller area".into();
+            return;
+        }
         if let Some(region) = gesture.crop_region() {
             self.crop = Some(region);
             self.status = format!(

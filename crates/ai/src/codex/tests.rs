@@ -4,6 +4,82 @@ use pixelforge_engine::{Cel, Editor, Point};
 
 const SPARK: &str = r##"{"summary":"Spark","commands":[{"op":"pixel","x":1,"y":0,"color":"#ff8800"},{"op":"duplicate_frame"},{"op":"move","dx":1,"dy":0}]}"##;
 
+#[tokio::test]
+async fn catalog_paginates_and_retains_supported_efforts() {
+    let input = [
+        json!({"id":1,"result":{}}),
+        json!({"id":2,"result":{"data":[
+            {"id":"listed","model":"actual-model","displayName":"Artist","description":"Draw pixels",
+             "supportedReasoningEfforts":[{"reasoningEffort":"none"},{"reasoningEffort":"high"}]},
+            {"id":"hidden","hidden":true}
+        ],"nextCursor":"page2"}}),
+        json!({"id":3,"result":{"data":[{"id":"other","supportedReasoningEfforts":[]}],"nextCursor":null}}),
+    ].iter().map(|value| format!("{value}\n")).collect::<String>();
+    let mut rpc = Rpc {
+        reader: input.as_bytes(),
+        writer: Vec::new(),
+    };
+    let models = rpc.models().await.unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "actual-model");
+    assert_eq!(models[0].name, "Artist");
+    assert!(models[0].supports(crate::protocol::Effort::None));
+    assert!(!models[0].supports(crate::protocol::Effort::Low));
+    assert!(models[1].supports(crate::protocol::Effort::Off));
+    assert!(!models[1].supports(crate::protocol::Effort::High));
+    let sent = String::from_utf8(rpc.writer).unwrap();
+    let requests: Vec<Value> = sent
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(requests[2]["method"], "model/list");
+    assert_eq!(requests[3]["params"]["cursor"], "page2");
+    assert!(!sent.contains("thread/start") && !sent.contains("turn/start"));
+}
+
+#[tokio::test]
+async fn selected_model_and_effort_reach_the_turn_without_changing_provider() {
+    let mut replies = handshake();
+    replies.extend([
+        json!({"id":6,"result":{"turn":{"id":"a"}}}),
+        json!({"method":"item/completed","params":{"threadId":"t","turnId":"a","item":{"type":"agentMessage","text":SPARK}}}),
+        json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","status":"completed"}}}),
+    ]);
+    let input = replies
+        .iter()
+        .map(|value| format!("{value}\n"))
+        .collect::<String>();
+    let mut rpc = Rpc {
+        reader: input.as_bytes(),
+        writer: Vec::new(),
+    };
+    rpc.propose_with_options(
+        Path::new("."),
+        "spark",
+        &json!({}),
+        Some("selected-model"),
+        crate::protocol::Effort::XHigh,
+    )
+    .await
+    .unwrap();
+    let sent = String::from_utf8(rpc.writer).unwrap();
+    let requests: Vec<Value> = sent
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let thread = requests
+        .iter()
+        .find(|request| request["method"] == "thread/start")
+        .unwrap();
+    let turn = requests
+        .iter()
+        .find(|request| request["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(thread["params"]["model"], "selected-model");
+    assert!(thread["params"].get("modelProvider").is_none());
+    assert_eq!(turn["params"]["effort"], "xhigh");
+}
+
 fn handshake() -> Vec<Value> {
     vec![
         json!({"id":1,"result":{}}),

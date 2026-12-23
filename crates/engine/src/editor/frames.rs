@@ -1,6 +1,8 @@
 use super::composite::merge_cels;
 use super::{DocumentState, RasterWork};
-use crate::{Cel, EngineError, MAX_DOCUMENT_PIXELS, MAX_FRAMES, MAX_LAYER_NAME_CHARS, Point};
+use crate::{
+    Cel, EngineError, LayerContent, MAX_DOCUMENT_PIXELS, MAX_FRAMES, MAX_LAYER_NAME_CHARS, Point,
+};
 use std::sync::Arc;
 
 pub(super) fn insert_frame(
@@ -27,7 +29,16 @@ pub(super) fn insert_frame(
     if !duplicate {
         let blank = Arc::new(Cel::new(width, height, Point::default())?);
         for layer in Arc::make_mut(&mut frame.layers) {
-            layer.cel = blank.clone();
+            match layer.content.as_ref() {
+                LayerContent::Raster => layer.cel = blank.clone(),
+                LayerContent::Scene3d(_) => {}
+                LayerContent::Tilemap(tilemap) => {
+                    let mut tilemap = tilemap.clone();
+                    tilemap.cells.fill(None);
+                    layer.cel = blank.clone();
+                    layer.content = Arc::new(LayerContent::Tilemap(tilemap));
+                }
+            }
             layer.cel_opacity = 255;
         }
     }
@@ -76,6 +87,9 @@ pub(super) fn merge_frames(
         return Err(EngineError::InvalidLayer);
     }
     let bottom = &state.layers()[active - 1];
+    if !bottom.content.is_raster() || !state.layers()[active].content.is_raster() {
+        return Err(EngineError::WrongLayerType);
+    }
     if bottom.locked() {
         return Err(EngineError::LockedLayer);
     }

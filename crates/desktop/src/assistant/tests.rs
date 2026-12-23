@@ -110,7 +110,7 @@ fn codex_config_is_the_default_and_ignores_manual_api_settings() {
     press(&mut app, "Bring your own API key");
     app.assistant.settings.base_url.clear();
     app.assistant.settings.key_input = "test-key".into();
-    press(&mut app, "Codex CLI · config.toml");
+    press(&mut app, "Codex CLI \u{b7} config.toml");
     assert!(app.assistant.settings.key_input.is_empty());
     assert!(matches!(
         app.assistant.settings.provider(),
@@ -208,7 +208,7 @@ fn inspect_and_apply_settings_are_separate_offline_actions() {
         agent: "Test",
         path,
     }]);
-    press(&mut app, "Test · sample.json");
+    press(&mut app, "Test \u{b7} sample.json");
     assert!(!app.assistant.settings.compatible);
     assert!(matches!(
         app.assistant.settings.import,
@@ -222,7 +222,7 @@ fn inspect_and_apply_settings_are_separate_offline_actions() {
     assert!(app.assistant.settings.key_input.is_empty());
     assert!(app.assistant.runtime.is_none());
     app.assistant.settings.base_url = "http://example.invalid".into();
-    press(&mut app, "Connect");
+    press(&mut app, "Load models");
     assert!(app.assistant.settings.notice.contains("HTTPS"));
     assert!(app.assistant.runtime.is_none());
 }
@@ -272,7 +272,7 @@ fn model_fetches_preserve_manual_input_and_never_create_an_edit() {
         }
     };
     complete(&mut app, Ok(vec!["provider-model".into()]));
-    assert_eq!(app.assistant.settings.models, ["provider-model"]);
+    assert_eq!(app.assistant.settings.models[0].id, "provider-model");
     assert_eq!(app.assistant.settings.model, "manual-id");
     complete(&mut app, Err("Unsupported".into()));
     assert!(app.assistant.settings.models.is_empty());
@@ -293,7 +293,7 @@ fn picker_selects_a_listed_model_in_the_compact_window() {
     app.assistant.enabled = true;
     app.assistant.configuring = true;
     app.assistant.settings.compatible = true;
-    app.assistant.settings.models = vec!["first".into(), "second".into(), "x".repeat(256)];
+    app.assistant.settings.models = vec!["first".into(), "second".into(), "x".repeat(256).into()];
     let press = |app: &mut PixelForgeApp, label| click_text(app, &ctx, [820., 560.], label);
     press(&mut app, "Choose model (3)");
     press(&mut app, "second");
@@ -311,10 +311,12 @@ fn compact_picker_filters_a_large_list_without_editing_the_typed_model() {
     app.assistant.configuring = true;
     app.assistant.settings.compatible = true;
     app.assistant.settings.model = "manual".into();
-    app.assistant.settings.models = (0..4096).map(|i| format!("vendor/model-{i}")).collect();
+    app.assistant.settings.models = (0..4096)
+        .map(|i| format!("vendor/model-{i}").into())
+        .collect();
     let size = [820., 560.];
     let press = |app: &mut PixelForgeApp, label| click_text(app, &ctx, size, label);
-    press(&mut app, "Choose model (4096)");
+    press(&mut app, "manual");
     press(&mut app, "Filter models");
     frame(
         &mut app,
@@ -383,7 +385,7 @@ fn switching_profiles_or_disabling_cancels_model_loading() {
     app.assistant.enabled = true;
     app.assistant.configuring = true;
     app.assistant.settings.compatible = true;
-    for label in ["Codex CLI · config.toml", "Enabled"] {
+    for label in ["Codex CLI \u{b7} config.toml", "Enabled"] {
         app.assistant.settings.models = vec!["old".into()];
         app.assistant.settings.listing =
             Some(Job::start(&mut app.assistant.runtime, &ctx, std::future::pending()).unwrap());

@@ -43,7 +43,8 @@ fn effort_wire_values_follow_each_protocol() {
         Some("low")
     );
     assert_eq!(Effort::Max.wire(Protocol::AnthropicMessages), Some("max"));
-    assert_eq!(Effort::parse("none").unwrap(), Effort::Off);
+    assert_eq!(Effort::parse("none").unwrap(), Effort::None);
+    assert_eq!(Effort::None.wire(Protocol::Responses), Some("none"));
     assert_eq!(Effort::parse("XHIGH").unwrap(), Effort::XHigh);
     assert!(Effort::parse("turbo").is_err());
 }

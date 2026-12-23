@@ -13,6 +13,12 @@ pub enum Command {
         color: Rgba,
         size: u32,
     },
+    Shade {
+        from: Point,
+        to: Point,
+        size: u32,
+        amount: i16,
+    },
     Rectangle {
         from: Point,
         to: Point,
@@ -46,14 +52,41 @@ pub enum Command {
 }
 
 impl Command {
+    pub(crate) fn validate(&self) -> Result<(), EngineError> {
+        if let Self::Shade { size, amount, .. } = self
+            && (!(1..=64).contains(size) || !(-100..=100).contains(amount))
+        {
+            return Err(EngineError::InvalidEffect);
+        }
+        Ok(())
+    }
+
     pub(crate) fn needs_expansion(
         &self,
         cel: &Cel,
         [width, height]: [u32; 2],
     ) -> Result<bool, EngineError> {
+        self.validate()?;
+        if let Self::Shade { from, to, size, .. } = self {
+            let first = -(i64::from(*size) / 2);
+            let last = first + i64::from(*size) - 1;
+            for &point in [from, to] {
+                let (x, y) = (i64::from(point.x), i64::from(point.y));
+                let intersects_canvas = x + last >= 0
+                    && y + last >= 0
+                    && x + first < i64::from(width)
+                    && y + first < i64::from(height);
+                if !intersects_canvas && cel.index_of(point).is_none() {
+                    return Err(EngineError::CoordinateOutOfBounds { point });
+                }
+            }
+            // Shading preserves alpha, so transparent padding cannot gain pixels.
+            return Ok(false);
+        }
         let (first, second) = match self {
             Self::Line { from, to, .. }
             | Self::Brush { from, to, .. }
+            | Self::Shade { from, to, .. }
             | Self::Rectangle { from, to, .. }
             | Self::Ellipse { from, to, .. }
             | Self::Gradient { from, to, .. }
@@ -101,7 +134,7 @@ impl Command {
                 let dy = (i64::from(to.y) - i64::from(from.y)).unsigned_abs();
                 dx.max(dy) + 1
             }
-            Self::Brush { from, to, size, .. } => {
+            Self::Brush { from, to, size, .. } | Self::Shade { from, to, size, .. } => {
                 let dx = (i64::from(to.x) - i64::from(from.x)).unsigned_abs();
                 let dy = (i64::from(to.y) - i64::from(from.y)).unsigned_abs();
                 let side = u64::from((*size).max(1));
@@ -125,8 +158,13 @@ impl Command {
     }
 }
 
-pub(crate) fn shift_command(command: Command, dx: i32, dy: i32) -> Command {
-    let shift = |p: Point| Point::new(p.x + dx, p.y + dy);
+pub(crate) fn shift_command(command: Command, dx: i64, dy: i64) -> Command {
+    let shift = |p: Point| {
+        let shifted = |value: i32, delta: i64| {
+            (i64::from(value) + delta).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        };
+        Point::new(shifted(p.x, dx), shifted(p.y, dy))
+    };
     match command {
         Command::Line { from, to, color } => Command::Line {
             from: shift(from),
@@ -143,6 +181,17 @@ pub(crate) fn shift_command(command: Command, dx: i32, dy: i32) -> Command {
             to: shift(to),
             color,
             size,
+        },
+        Command::Shade {
+            from,
+            to,
+            size,
+            amount,
+        } => Command::Shade {
+            from: shift(from),
+            to: shift(to),
+            size,
+            amount,
         },
         Command::Rectangle {
             from,

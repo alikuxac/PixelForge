@@ -6,10 +6,13 @@ pub mod agents;
 #[cfg(feature = "providers")]
 pub mod codex;
 mod commands;
+mod context;
 #[cfg(feature = "providers")]
 pub mod credentials;
 #[cfg(feature = "providers")]
 pub mod history;
+#[cfg(feature = "providers")]
+pub mod models;
 #[cfg(feature = "providers")]
 pub mod profiles;
 #[cfg(feature = "providers")]
@@ -24,6 +27,7 @@ pub mod store;
 mod tests;
 
 pub use commands::edit_schema;
+pub use context::{MAX_STRUCTURED_CONTEXT_BYTES, layer_kind, structured_context};
 #[cfg(feature = "providers")]
 pub use request::{MAX_PROMPT_CHARS, Provider, Request};
 

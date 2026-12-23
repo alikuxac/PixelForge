@@ -78,3 +78,22 @@ fn saved_agent_settings_restore_transport_and_command() {
     assert_eq!(restored.agent_args, "--json\n--quiet");
     assert!(restored.connection.saved);
 }
+
+#[test]
+fn saved_codex_selection_restores_model_and_effort() {
+    let directory = tempfile::tempdir().unwrap();
+    let saved = store::Settings {
+        mode: store::Mode::Codex,
+        protocol: Protocol::Responses,
+        base_url: "http://localhost:11434/v1".into(),
+        model: "codex-selected".into(),
+        effort: Effort::XHigh,
+        agent: None,
+    };
+    store::save(directory.path(), &saved).unwrap();
+    let mut restored = Settings::default();
+    restored.restore_from(directory.path());
+    assert!(
+        matches!(restored.provider(), Ok(pixelforge_ai::Provider::Codex {model:Some(model), effort:Effort::XHigh}) if model == "codex-selected")
+    );
+}

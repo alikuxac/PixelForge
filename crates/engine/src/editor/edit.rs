@@ -1,5 +1,8 @@
 use super::Clipboard;
-use crate::{BlendMode, Command, Effect, Point, Rgba, Selection, Tag, Transform};
+use crate::{
+    BlendMode, Command, Effect, Point, Rgba, Scene3d, Selection, Tag, TerrainSample, TileCell,
+    Tilemap, Transform,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -19,6 +22,24 @@ pub enum Edit {
     Outline(Rgba),
     MovePixels(Point),
     AddLayer,
+    AddScene3dLayer,
+    AddTilemapLayer {
+        tile_size: [u32; 2],
+    },
+    ConvertToTilemap {
+        tile_size: [u32; 2],
+    },
+    RasterizeLayer,
+    SetScene3d(Scene3d),
+    SetTilemap(Tilemap),
+    PaintTileTerrain {
+        samples: Vec<TerrainSample>,
+        terrain: i16,
+    },
+    PaintTileCells {
+        cells: Vec<[u32; 2]>,
+        tile: Option<TileCell>,
+    },
     DuplicateLayer,
     DeleteLayer,
     MoveLayer(usize),
@@ -85,10 +106,46 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub(super) fn changes_retained(&self) -> bool {
+        matches!(
+            self,
+            Self::AddScene3dLayer
+                | Self::AddTilemapLayer { .. }
+                | Self::ConvertToTilemap { .. }
+                | Self::RasterizeLayer
+                | Self::SetScene3d(_)
+                | Self::SetTilemap(_)
+                | Self::PaintTileTerrain { .. }
+                | Self::PaintTileCells { .. }
+                | Self::DuplicateLayer
+                | Self::AddFrame
+                | Self::DuplicateFrame
+        )
+    }
+
+    pub(super) fn writes_raster(&self) -> bool {
+        self.writes_pixels()
+            && !matches!(
+                self,
+                Self::ConvertToTilemap { .. }
+                    | Self::RasterizeLayer
+                    | Self::SetScene3d(_)
+                    | Self::SetTilemap(_)
+                    | Self::PaintTileTerrain { .. }
+                    | Self::PaintTileCells { .. }
+            )
+    }
+
     pub(super) fn writes_pixels(&self) -> bool {
         matches!(
             self,
             Self::Draw(_)
+                | Self::ConvertToTilemap { .. }
+                | Self::RasterizeLayer
+                | Self::SetScene3d(_)
+                | Self::SetTilemap(_)
+                | Self::PaintTileTerrain { .. }
+                | Self::PaintTileCells { .. }
                 | Self::ReplaceColor { .. }
                 | Self::Outline(_)
                 | Self::MovePixels(_)

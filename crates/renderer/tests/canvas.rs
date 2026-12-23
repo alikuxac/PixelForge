@@ -1,7 +1,8 @@
 use egui::{CentralPanel, Context, FullOutput, Rect, Shape, TextureId, TextureOptions, pos2, vec2};
 use pixelforge_engine::{Cel, Point, Selection};
 use pixelforge_renderer::{
-    CanvasTransform, paint_canvas, paint_canvas_at, paint_selection, upload_cel,
+    CanvasTransform, paint_canvas, paint_canvas_at, paint_selection, paint_tile_repeats,
+    upload_cel, upload_cel_with_options,
 };
 
 fn frame(offset: Point, zoom: u32) -> (FullOutput, TextureId, Rect) {
@@ -188,5 +189,83 @@ fn positioned_canvas_respects_viewport_and_switches_only_grid_lines() {
         assert!(image);
         assert_eq!(fills, 3);
         assert_eq!(lines, if grid { 4 } else { 0 });
+    }
+}
+
+#[test]
+fn tile_repeats_cover_the_viewport_even_when_the_main_canvas_is_offscreen() {
+    let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(96.0, 96.0));
+    for (origin, side, expected) in [
+        (pos2(32.0, 32.0), 32.0, 4),
+        (pos2(128.0, 32.0), 32.0, 1),
+        (pos2(32.0, 32.0), 1.0, 4),
+    ] {
+        let ctx = Context::default();
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(viewport),
+            ..Default::default()
+        });
+        let canvas = Rect::from_min_size(origin, vec2(side, side));
+        let texture = CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(&ctx, |ui| {
+                let cel = Cel::new(1, 1, Point::default()).unwrap();
+                let texture = upload_cel_with_options(
+                    ui,
+                    None,
+                    &cel,
+                    egui::TextureOptions {
+                        wrap_mode: egui::TextureWrapMode::Repeat,
+                        ..TextureOptions::NEAREST
+                    },
+                );
+                paint_tile_repeats(
+                    ui,
+                    &texture,
+                    CanvasTransform {
+                        rect: canvas,
+                        physical_zoom: side as u32,
+                        pixels_per_point: 1.0,
+                        clip_rect: viewport,
+                    },
+                );
+                texture
+            })
+            .inner;
+        let output = ctx.end_pass();
+        let delta = &output
+            .textures_delta
+            .set
+            .iter()
+            .find(|(id, _)| *id == texture.id())
+            .unwrap()
+            .1;
+        assert_eq!(delta.options.wrap_mode, egui::TextureWrapMode::Repeat);
+        let images: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture.id() => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images.len(), expected, "repeats at {origin:?}");
+        assert!(
+            images
+                .iter()
+                .all(|image| !image.intersect(canvas).is_positive())
+        );
+        assert!(images.iter().any(|image| image.contains(pos2(0.5, 0.5))));
+        assert!(images.iter().any(|image| image.contains(pos2(95.5, 95.5))));
+        for clipped in &output.shapes {
+            if let Shape::Mesh(mesh) = &clipped.shape
+                && mesh.texture_id == texture.id()
+            {
+                for vertex in &mesh.vertices {
+                    let expected_uv = (vertex.pos - canvas.min) / canvas.size();
+                    assert_eq!(vertex.uv, pos2(expected_uv.x, expected_uv.y));
+                }
+            }
+        }
     }
 }

@@ -1,3 +1,4 @@
+use pixelforge_engine::{Scene3d, TerrainSample, TileCell, Tilemap};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -34,6 +35,14 @@ pub(super) enum Operation {
         y2: i32,
         color: String,
         size: u32,
+    },
+    Shade {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        size: u32,
+        amount: i16,
     },
     FillTolerance {
         x: i32,
@@ -115,6 +124,33 @@ pub(super) enum Operation {
     AddLayer {
         name: String,
     },
+    AddScene3dLayer {
+        name: String,
+    },
+    AddTilemapLayer {
+        name: String,
+        tile_width: u32,
+        tile_height: u32,
+    },
+    ConvertToTilemap {
+        tile_width: u32,
+        tile_height: u32,
+    },
+    RasterizeLayer {},
+    SetScene3d {
+        scene: Scene3d,
+    },
+    SetTilemap {
+        tilemap: Tilemap,
+    },
+    PaintTileTerrain {
+        samples: Vec<TerrainSample>,
+        terrain: i16,
+    },
+    PaintTileCells {
+        cells: Vec<[u32; 2]>,
+        tile: Option<TileCell>,
+    },
     AddFrame {},
     DuplicateFrame {},
     Duration {
@@ -188,6 +224,14 @@ pub(super) enum Operation {
         y2: i32,
         color: String,
         size: u32,
+    },
+    TiledShade {
+        x: i32,
+        y: i32,
+        x2: i32,
+        y2: i32,
+        size: u32,
+        amount: i16,
     },
     TiledRectangle {
         x: i32,

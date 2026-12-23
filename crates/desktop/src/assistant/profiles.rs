@@ -36,7 +36,7 @@ impl Import {
                 *self = Self::Sources(profiles::discover());
             }
             if ui
-                .button("Import file…")
+                .button("Import file\u{2026}")
                 .on_hover_text("Preview provider settings from a file. Keys stay private.")
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
@@ -64,7 +64,7 @@ impl Import {
                         .unwrap_or_default()
                         .to_string_lossy();
                     if ui
-                        .add(Button::new(format!("{} · {name}", source.agent)).truncate())
+                        .add(Button::new(format!("{} \u{b7} {name}", source.agent)).truncate())
                         .on_hover_text(source.path.display().to_string())
                         .clicked()
                     {
@@ -79,7 +79,7 @@ impl Import {
                     if p.model.is_empty() {
                         p.provider.clone()
                     } else {
-                        format!("{} · {}", p.provider, p.model)
+                        format!("{} \u{b7} {}", p.provider, p.model)
                     }
                 };
                 let width = ui.available_width();
@@ -117,7 +117,7 @@ impl Import {
                 let action = match profile.kind {
                     Kind::CodexCli => {
                         ui.small(
-                            "The CLI uses its active defaults. This file cannot override them.",
+                            "Uses the active Codex provider and login. Choose a model after loading its list.",
                         );
                         "Use Codex CLI"
                     }
@@ -154,6 +154,8 @@ impl Settings {
             Kind::CodexCli => {
                 self.compatible = false;
                 self.agent_transport = None;
+                self.model.clear();
+                self.effort = pixelforge_ai::protocol::Effort::Off;
             }
             Kind::ChatCompletions | Kind::Responses | Kind::AnthropicMessages => {
                 self.compatible = true;

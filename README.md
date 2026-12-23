@@ -65,7 +65,9 @@ Tool icons and selection controls are on the left, colors and layers on the righ
 | Guides | View > Add vertical / horizontal guide; Clear guides removes them. Guides are display-only and never saved |
 | Palette files | Palette menu ⋯: Import / Export palette (.gpl, .hex, .pal) |
 | Cut / copy / paste | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` |
-| Add layer / frame | `Ctrl+Shift+N` / `F` |
+| Add layer / frame | `Ctrl+Shift+N` / `F`; Layers also creates retained 3D and tilemap layers |
+| 3D shape edit | `F5`: create a 3D layer, add cube/sphere/cylinder/plane objects, select and move/rotate/scale them |
+| Tile properties | `F6`: create/convert a tilemap, choose/import tiles, paint center/peering terrain properties; Pencil places tiles, Eraser clears cells |
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Export PNG | `Ctrl+E` |
 | Export animated PNG | File > Export animated PNG… (lossless, full alpha, per-frame delay) |
@@ -97,7 +99,7 @@ PixelForge snapshots unsaved edits every 15 seconds to a local recovery folder. 
 
 ## File formats
 
-PixelForge opens and imports Pixelorama `.pxo` projects (PXO versions 7 and 8), preserving editable RGBA layers, animation timing and off-canvas pixels. It saves projects natively as `.pxf` and exports PNG, sprite sheets, animated GIF and animated PNG (APNG).
+PixelForge opens and imports Pixelorama `.pxo` projects (PXO versions 7 and 8), preserving editable RGBA layers, animation timing and off-canvas pixels. Structured Pixelorama 3D/tilemap layers are not imported. It saves projects natively as `.pxf` and exports PNG, sprite sheets, animated GIF and animated PNG (APNG). Native PXF version 2 preserves retained scenes, tilemaps, terrain metadata and validated RGBA render caches; raster-only projects still use version 1. Existing version 1 projects remain readable.
 
 ## Build from source
 
@@ -131,9 +133,43 @@ Packaging scripts are in `scripts/`. Use `-Channel development` for beta builds 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, branch model and release process. See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards and [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
+## Drawing and navigation tools
+
+The toolbox includes all 25 tools listed by Pixelorama v1.2.5: drawing, shapes,
+text, seven selection tools, shading, isometric boxes, dedicated zoom and pan,
+3D shape edit, and tile properties. Left and right mouse buttons can be assigned
+independently. Shading preserves alpha; isometric boxes support outlines or shaded
+faces. Drawing previews and accepted strokes use the command engine and remain
+undoable.
+
+Retained 3D layers support four CPU-rendered orthographic primitives, object
+transforms, colors, visibility and camera controls. Tilemap layers support square
+and rectangular grids, PNG tilesets, shared tile artwork and center/peering terrain
+properties. Property drags preview before release, and strokes undo in one step.
+Use **Rasterize layer** before raster effects, merge or canvas transforms; this
+converts every frame and can itself be undone. Imported 3D meshes, custom
+materials/lights, hexagonal tile grids and automatic terrain matching are outside
+the current implementation.
+
+See [the Pixelorama v1.2.5 tool comparison](docs/pixelorama-tool-parity.md) for
+coverage, interaction differences, retained-layer behavior and implementation limits.
+
 ## Built-in AI assistant
 
 The built-in AI assistant is included in default builds and starts disabled until the artist enables it. It supports the Codex app server, OpenAI-compatible APIs, installed ACP agents, and explicit CLI agents. MCP sharing works independently of the assistant.
+
+Use **Load models** in the assistant or its settings to fetch the selected
+provider's catalog, then choose a model and reasoning effort. Codex advertises
+the effort levels supported by each model. ACP agents can advertise model and
+thinking controls through session configuration. Catalog requests send no
+artwork or editing prompt. Model and effort controls are also available beside
+the conversation, and **Save settings** remembers the selection locally.
+
+For compatible APIs that do not offer a catalog, enter a model name manually.
+Generic CLI agents use their own documented arguments; insert `{model}` and
+`{effort}` in separate argument entries to pass selections without a shell.
+**Provider default** uses the installed agent's configured model. Selecting an
+unsupported ACP option reports an error before an edit request is sent.
 
 Artists can request natural-language edits such as:
 

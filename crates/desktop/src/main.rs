@@ -12,6 +12,7 @@ mod recovery;
 mod review;
 mod sharing;
 mod smoke;
+mod structured;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -44,6 +45,10 @@ struct Document {
     combine: pixelforge_engine::Combine,
     brush_size: u32,
     tolerance: u8,
+    shade_amount: u8,
+    iso_depth: u8,
+    iso_shading: u8,
+    structured: structured::Structured,
     gesture: Option<Gesture>,
     curve: Option<CurveDraft>,
     polygon: Option<PolygonDraft>,
@@ -110,6 +115,10 @@ impl Document {
             combine: pixelforge_engine::Combine::Replace,
             brush_size: 1,
             tolerance: 0,
+            shade_amount: 10,
+            iso_depth: 30,
+            iso_shading: 25,
+            structured: structured::Structured::default(),
             gesture: None,
             curve: None,
             polygon: None,
@@ -290,6 +299,20 @@ impl PixelForgeApp {
     }
     fn shortcut(&mut self, key: Key, mods: egui::Modifiers, ctx: &egui::Context) {
         if key == Key::Escape {
+            if self.structured.cancel_draft() {
+                self.status = "Structured edit cancelled".into();
+                ctx.stop_dragging();
+                ctx.memory_mut(|memory| {
+                    if let Some(id) = memory.focused() {
+                        memory.surrender_focus(id);
+                    }
+                });
+                return;
+            }
+            if self.view.cancel_pan() {
+                ctx.stop_dragging();
+                return;
+            }
             if self.curve.take().is_some() {
                 self.status = "Curve cancelled".into();
                 return;
@@ -509,6 +532,7 @@ impl PixelForgeApp {
                         continue;
                     }
                     if !ctx.wants_keyboard_input()
+                        || (key == Key::Escape && self.structured.draft.is_some())
                         || (self.timeline.editing_duration() && modifiers.command && key == Key::S)
                     {
                         self.shortcut(key, modifiers, ctx);

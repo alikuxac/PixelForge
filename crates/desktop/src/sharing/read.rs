@@ -21,6 +21,7 @@ impl SharedDocument {
                 let cel = layer.cel();
                 json!({
                     "index":i, "name":layer.name(), "visible":layer.visible(),
+                    "kind":pixelforge_ai::layer_kind(layer.content()),
                     "locked":layer.locked(), "opacity":layer.opacity(),
                     "cel":{"x":cel.offset().x,"y":cel.offset().y,"width":cel.width(),
                            "height":cel.height(),"opacity":layer.cel_opacity()}
@@ -41,6 +42,8 @@ impl SharedDocument {
             "document_id":self.id, "revision":self.revision,
             "width":width, "height":height, "layers":layers, "frames":frames, "tags":tags,
             "active_layer":editor.active_layer(), "active_frame":editor.active_frame(),
+            "active_layer_kind":pixelforge_ai::layer_kind(editor.layers()[editor.active_layer()].content()),
+            "active_layer_content":pixelforge_ai::structured_context(editor.layers()[editor.active_layer()].content()),
             "palette":palette.into_iter().map(hex).collect::<Vec<_>>(),
             "palette_total":palette_total, "palette_truncated":palette_total > 256,
             "selection":bounds(editor), "unsaved":app.dirty()
@@ -99,4 +102,44 @@ pub(super) fn preview(
         metadata: json!({"frame":frame,"revision":revision,"width":canvas.width(),"height":canvas.height()}),
         png_base64: STANDARD.encode(png),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pixelforge_engine::{Edit, Primitive3d, Scene3d, Shape3d};
+
+    #[test]
+    fn opted_in_inspection_exposes_editable_objects_without_changing_the_document() {
+        let mut app = PixelForgeApp::new([16, 16]);
+        app.apply(Edit::AddScene3dLayer);
+        let scene = Scene3d {
+            objects: vec![Shape3d {
+                id: 9,
+                name: "Cube".into(),
+                primitive: Primitive3d::Cube,
+                position: [0; 3],
+                rotation: [0; 3],
+                size: [4; 3],
+                color: [255, 0, 0, 255],
+                visible: true,
+            }],
+            ..Scene3d::default()
+        };
+        app.apply(Edit::SetScene3d(scene.clone()));
+        assert!(app.sharing.session.is_none());
+        let before = app.editor.project();
+        let document = SharedDocument::new(&app);
+        let Response::Json(value) = document.inspect(&app) else {
+            panic!("expected inspection")
+        };
+        assert_eq!(value["layers"][1]["kind"], "scene3d");
+        assert_eq!(value["active_layer_kind"], "scene3d");
+        assert_eq!(value["active_layer_content"]["scene"], json!(scene));
+        assert!(
+            value["active_layer_content"].to_string().len()
+                <= pixelforge_ai::MAX_STRUCTURED_CONTEXT_BYTES
+        );
+        assert_eq!(app.editor.project(), before);
+    }
 }

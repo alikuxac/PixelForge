@@ -805,3 +805,222 @@ fn the_three_new_tools_are_reachable_by_their_shortcuts() {
     assert_eq!(app.tools[0], Tool::PaintSelect);
     assert_eq!(app.view.grid, !grid);
 }
+
+#[test]
+fn pixelorama_raster_tools_have_distinct_assignable_shortcuts() {
+    let ctx = egui::Context::default();
+    let mut app = PixelForgeApp::new([8, 8]);
+    for (tool, key) in [
+        (Tool::Shade, Key::Y),
+        (Tool::IsometricBox, Key::A),
+        (Tool::Zoom, Key::Z),
+        (Tool::Pan, Key::F2),
+    ] {
+        assert_eq!(TOOLS.iter().filter(|row| row.2 == key).count(), 1);
+        app.shortcut(key, Modifiers::NONE, &ctx);
+        assert_eq!(app.tools[0], tool);
+        app.shortcut(key, Modifiers::SHIFT, &ctx);
+        assert_eq!(app.tools[1], tool);
+    }
+}
+
+#[test]
+fn shading_stroke_previews_once_across_joins_crossings_and_mirrors() {
+    let mut app = PixelForgeApp::new([9, 5]);
+    app.apply(Edit::Draw(vec![pixelforge_engine::Command::Rectangle {
+        from: Point::new(0, 0),
+        to: Point::new(8, 4),
+        color: [100, 80, 60, 128],
+        filled: true,
+    }]));
+    let before = app.editor.project();
+    let revision = app.editor.revision();
+    app.tools = [Tool::Shade; 2];
+    app.brush_size = 3;
+    app.mirror = [true; 2];
+    app.begin(Primary, Point::new(1, 2));
+    for point in [Point::new(7, 2), Point::new(4, 2), Point::new(1, 2)] {
+        app.gesture.as_mut().unwrap().update(Some(point));
+    }
+    let edit = app.gesture.as_ref().unwrap().edit(&app).unwrap();
+    let preview = app.editor.preview_edit(&edit).unwrap();
+    assert_eq!(app.editor.project(), before);
+    app.finish();
+    assert_eq!(app.editor.composite(), *preview.composite());
+    assert_eq!(app.editor.revision(), revision + 1);
+    let light = app.editor.cel().get(Point::new(1, 2)).unwrap();
+    assert!(light[0] > 100);
+    assert_eq!(light[3], 128);
+    for x in 0..9 {
+        assert_eq!(app.editor.cel().get(Point::new(x, 2)), Some(light));
+    }
+    assert!(app.editor.undo());
+    assert_eq!(app.editor.project(), before);
+    app.begin(Secondary, Point::new(4, 2));
+    app.finish();
+    let dark = app.editor.cel().get(Point::new(4, 2)).unwrap();
+    assert!(dark[0] < 100);
+    assert_eq!(dark[3], 128);
+}
+
+#[test]
+fn isometric_box_fills_shaded_faces_in_either_drag_direction_as_one_edit() {
+    let mut forward = PixelForgeApp::new([21, 21]);
+    forward.tools[0] = Tool::IsometricBox;
+    forward.colors.set(0, [200, 100, 50, 180]);
+    forward.filled = true;
+    let before = forward.editor.project();
+    forward.begin(Primary, Point::new(2, 2));
+    forward
+        .gesture
+        .as_mut()
+        .unwrap()
+        .update(Some(Point::new(18, 18)));
+    let preview = forward
+        .editor
+        .preview_edit(&forward.gesture.as_ref().unwrap().edit(&forward).unwrap())
+        .unwrap();
+    assert_eq!(forward.editor.project(), before);
+    forward.finish();
+    assert_eq!(forward.editor.composite(), *preview.composite());
+    let result = forward.editor.cel().clone();
+    assert_eq!(result.get(Point::new(10, 5)), Some([200, 100, 50, 180]));
+    let left = result.get(Point::new(5, 12)).unwrap();
+    let right = result.get(Point::new(15, 12)).unwrap();
+    assert!(left[0] < 200 && right[0] < left[0]);
+    assert_eq!(left[3], 180);
+    assert_eq!(right[3], 180);
+    assert_eq!(result.get(Point::new(2, 2)), Some([0; 4]));
+    assert!(forward.editor.undo());
+    assert_eq!(forward.editor.project(), before);
+    assert!(!forward.editor.can_undo());
+    forward.begin(Primary, Point::new(18, 18));
+    forward
+        .gesture
+        .as_mut()
+        .unwrap()
+        .update(Some(Point::new(2, 2)));
+    forward.finish();
+    assert_eq!(forward.editor.cel(), &result);
+}
+
+#[test]
+fn isometric_box_respects_selection_mirrors_and_locked_layers() {
+    let mut app = PixelForgeApp::new([21, 21]);
+    app.tools[0] = Tool::IsometricBox;
+    app.filled = true;
+    app.mirror = [true; 2];
+    app.select(Some(
+        Selection::rectangle(Point::new(0, 0), Point::new(20, 9)).unwrap(),
+    ));
+    app.begin(Primary, Point::new(2, 2));
+    app.gesture.as_mut().unwrap().update(Some(Point::new(8, 8)));
+    app.finish();
+    assert!(app.editor.cel().get(Point::new(5, 5)).unwrap()[3] > 0);
+    assert!(app.editor.cel().get(Point::new(15, 5)).unwrap()[3] > 0);
+    assert_eq!(app.editor.cel().get(Point::new(5, 15)), Some([0; 4]));
+    app.apply(Edit::SetLocked(true));
+    app.begin(Primary, Point::new(1, 1));
+    assert!(app.gesture.is_none());
+    assert_eq!(app.status, "Unlock and show the active layer to edit it");
+}
+
+#[test]
+fn shading_mirrors_the_actual_even_and_odd_brush_footprint_at_edges() {
+    for size in [1, 2, 3, 4] {
+        for at in [Point::new(0, 0), Point::new(1, 1), Point::new(7, 7)] {
+            let mut original = PixelForgeApp::new([8, 8]);
+            original.apply(Edit::Draw(vec![pixelforge_engine::Command::Rectangle {
+                from: Point::new(0, 0),
+                to: Point::new(7, 7),
+                color: [100, 100, 100, 128],
+                filled: true,
+            }]));
+            original.tools[0] = Tool::Shade;
+            original.brush_size = size;
+            original.begin(Primary, at);
+            original.finish();
+            let footprint = original.editor.cel().clone();
+            for axes in [[true, false], [false, true], [true, true]] {
+                let mut mirrored = PixelForgeApp::new([8, 8]);
+                mirrored.apply(Edit::Draw(vec![pixelforge_engine::Command::Rectangle {
+                    from: Point::new(0, 0),
+                    to: Point::new(7, 7),
+                    color: [100, 100, 100, 128],
+                    filled: true,
+                }]));
+                mirrored.tools[0] = Tool::Shade;
+                mirrored.brush_size = size;
+                mirrored.mirror = axes;
+                mirrored.begin(Primary, at);
+                mirrored.finish();
+                for y in 0..8 {
+                    for x in 0..8 {
+                        let shaded = |x, y| footprint.get(Point::new(x, y)).unwrap()[0] > 100;
+                        let expected = shaded(x, y)
+                            || (axes[0] && shaded(7 - x, y))
+                            || (axes[1] && shaded(x, 7 - y))
+                            || (axes[0] && axes[1] && shaded(7 - x, 7 - y));
+                        let pixel = mirrored.editor.cel().get(Point::new(x, y)).unwrap();
+                        assert_eq!(
+                            pixel[0] > 100,
+                            expected,
+                            "size {size}, at {at:?}, axes {axes:?}, pixel {x}, {y}"
+                        );
+                        assert_eq!(pixel[3], 128);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn isometric_box_canvas_drag_commits_the_preview_only_on_release() {
+    let ctx = egui::Context::default();
+    panels::theme(&ctx);
+    let mut app = PixelForgeApp::new([21, 21]);
+    app.hide_panels = true;
+    app.filled = true;
+    frame(&mut app, &ctx, [900., 700.], vec![]);
+    let output = frame(
+        &mut app,
+        &ctx,
+        [900., 700.],
+        vec![key(Key::A, Modifiers::NONE)],
+    );
+    assert_eq!(app.tools[0], Tool::IsometricBox);
+    let canvas = canvas_rect(&output);
+    let zoom = app.view.zoom as f32;
+    let start = canvas.min + vec2(2.5, 2.5) * zoom;
+    let end = canvas.min + vec2(18.5, 18.5) * zoom;
+    frame(
+        &mut app,
+        &ctx,
+        [900., 700.],
+        vec![Event::PointerMoved(start), pointer(start, Primary, true)],
+    );
+    frame(&mut app, &ctx, [900., 700.], vec![Event::PointerMoved(end)]);
+    assert_eq!(app.editor.revision(), 0);
+    let preview = app
+        .editor
+        .preview_edit(&app.gesture.as_ref().unwrap().edit(&app).unwrap())
+        .unwrap();
+    frame(
+        &mut app,
+        &ctx,
+        [900., 700.],
+        vec![pointer(end, Primary, false)],
+    );
+    assert!(app.gesture.is_none());
+    assert_eq!(app.editor.revision(), 1);
+    assert_eq!(app.editor.composite(), *preview.composite());
+    app.history(false);
+    assert!(
+        app.editor
+            .cel()
+            .pixels()
+            .iter()
+            .all(|pixel| *pixel == [0; 4])
+    );
+}

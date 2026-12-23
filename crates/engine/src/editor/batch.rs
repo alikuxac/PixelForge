@@ -106,6 +106,8 @@ impl PreparedBatch {
         for edit in edits {
             count = count.saturating_add(match edit {
                 Edit::Draw(commands) | Edit::DrawTiled(commands) => commands.len().max(1),
+                Edit::PaintTileTerrain { samples, .. } => samples.len().max(1),
+                Edit::PaintTileCells { cells, .. } => cells.len().max(1),
                 _ => 1,
             });
             transforms_selection |= matches!(
@@ -128,6 +130,9 @@ impl PreparedBatch {
         let mut work = RasterWork::default();
         for edit in edits {
             apply_edit(&mut state, &mut selection, edit, &mut work)?;
+        }
+        if edits.iter().any(Edit::changes_retained) {
+            state.check_retained_budget()?;
         }
         let changed = !before.same_content(&state) || target.selection != selection;
         let selection_delta = if transforms_selection {

@@ -2,7 +2,8 @@ use crate::{PixelForgeApp, Tool, tools::CropRegion};
 use eframe::egui::{self, Color32, Event, PointerButton, Pos2, Rect, Vec2};
 use pixelforge_engine::{Cel, Edit, Editor, Point, Rgba, Selection, source_over};
 use pixelforge_renderer::{
-    CanvasTransform, MAX_ZOOM, paint_canvas_at, paint_selection, paint_tile_repeats, upload_cel,
+    CanvasTransform, MAX_ZOOM, paint_canvas_at, paint_selection, paint_tile_repeats,
+    upload_cel_with_options,
 };
 use std::borrow::Cow;
 
@@ -115,7 +116,15 @@ impl Viewport {
         };
         if self.rendered.as_ref().is_none_or(|(prev, _)| prev != &cel) {
             let old = self.rendered.take().map(|(_, texture)| texture);
-            let texture = upload_cel(ui, old, &cel);
+            let texture = upload_cel_with_options(
+                ui,
+                old,
+                &cel,
+                egui::TextureOptions {
+                    wrap_mode: egui::TextureWrapMode::Repeat,
+                    ..egui::TextureOptions::NEAREST
+                },
+            );
             self.rendered = Some((cel, texture));
         }
     }
@@ -126,6 +135,16 @@ impl Viewport {
         self.zoom = (old as i32 + direction * step).clamp(1, MAX_ZOOM as i32) as u32;
         self.pan *= self.zoom as f32 / old as f32;
         self.fit = false;
+    }
+
+    fn step_at(&mut self, direction: i32, pos: Pos2, viewport: Rect) {
+        let old = self.zoom;
+        self.step(direction);
+        self.pan += (pos - viewport.center()) * (1.0 - self.zoom as f32 / old as f32);
+    }
+
+    pub fn cancel_pan(&mut self) -> bool {
+        self.panning.take().is_some()
     }
 
     fn transform(&mut self, viewport: Rect, size: [u32; 2], dpi: f32) -> CanvasTransform {
@@ -285,6 +304,34 @@ impl PixelForgeApp {
         }
     }
 
+    fn tool_point(&self, transform: &CanvasTransform, pos: Pos2, tool: Tool) -> Option<Point> {
+        let continuous = if matches!(
+            self.layer().content(),
+            pixelforge_engine::LayerContent::Tilemap(_)
+        ) {
+            matches!(tool, Tool::Pencil | Tool::Eraser | Tool::TileProperties)
+        } else {
+            tool.continuous_tiles()
+        };
+        if !self.view.tile || !continuous {
+            return self.document_point(transform, pos);
+        }
+        // Keep the drag continuous at tile seams. The gesture normalizes its
+        // starting tile once; the engine wraps the completed raster operation.
+        if !transform.clip_rect.contains(pos) {
+            return None;
+        }
+        let scale = transform.physical_zoom as f32 / transform.pixels_per_point;
+        let position = (pos - transform.rect.min) / scale;
+        if !scale.is_finite() || scale <= 0. || !position.is_finite() {
+            return None;
+        }
+        Some(Point::new(
+            position.x.floor() as i32,
+            position.y.floor() as i32,
+        ))
+    }
+
     fn canvas_input(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool) -> CanvasTransform {
         let ctx = ui.ctx();
         let dpi = ctx.pixels_per_point();
@@ -304,10 +351,8 @@ impl PixelForgeApp {
         {
             let wheel = ctx.input(|i| i.raw_scroll_delta.y);
             if wheel != 0.0 {
-                let old = self.view.zoom;
-                self.view.step(if wheel > 0.0 { 1 } else { -1 });
-                let zoom = self.view.zoom;
-                self.view.pan += (pos - viewport.center()) * (1.0 - zoom as f32 / old as f32);
+                self.view
+                    .step_at(if wheel > 0.0 { 1 } else { -1 }, pos, viewport);
                 transform = self.view.transform(viewport, size, dpi);
             }
         }
@@ -321,12 +366,22 @@ impl PixelForgeApp {
                     pressed: true,
                     ..
                 } if self.gesture.is_none() && self.view.panning.is_none() && over_view(pos) => {
+                    let slot = usize::from(button == PointerButton::Secondary);
+                    let assigned =
+                        matches!(button, PointerButton::Primary | PointerButton::Secondary)
+                            .then_some(self.tools[slot]);
                     if button == PointerButton::Middle
                         || (space && button == PointerButton::Primary)
+                        || assigned == Some(Tool::Pan)
                     {
+                        self.view.fit = false;
                         self.view.panning = Some((button, pos));
+                    } else if assigned == Some(Tool::Zoom) {
+                        self.view
+                            .step_at(if slot == 0 { 1 } else { -1 }, pos, viewport);
+                        transform = self.view.transform(viewport, size, dpi);
                     } else if matches!(button, PointerButton::Primary | PointerButton::Secondary)
-                        && let Some(point) = self.document_point(&transform, pos)
+                        && let Some(point) = self.tool_point(&transform, pos, self.tools[slot])
                     {
                         self.begin(button, point);
                     }
@@ -338,7 +393,8 @@ impl PixelForgeApp {
                         self.view.panning = Some((held, last));
                         transform = self.view.transform(viewport, size, dpi);
                     } else {
-                        let point = self.document_point(&transform, pos);
+                        let tool = self.gesture.as_ref().map_or(self.tools[0], |g| g.tool);
+                        let point = self.tool_point(&transform, pos, tool);
                         if let Some(gesture) = &mut self.gesture {
                             gesture.update(point);
                         }
@@ -357,7 +413,8 @@ impl PixelForgeApp {
                         self.view.panning = None;
                         transform = self.view.transform(viewport, size, dpi);
                     }
-                    let point = self.document_point(&transform, pos);
+                    let tool = self.gesture.as_ref().map_or(self.tools[0], |g| g.tool);
+                    let point = self.tool_point(&transform, pos, tool);
                     if let Some(gesture) = &mut self.gesture
                         && gesture.button == button
                     {
@@ -372,6 +429,7 @@ impl PixelForgeApp {
                 }
                 Event::WindowFocused(false) => {
                     self.gesture = None;
+                    self.structured.cancel_draft();
                     self.view.panning = None;
                     self.opacity = None;
                 }
@@ -387,9 +445,13 @@ impl PixelForgeApp {
         }
         if self.view.panning.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if self.view.hover.is_some() {
-            ctx.set_cursor_icon(if space {
+        } else if pointer.is_some_and(over_view) {
+            ctx.set_cursor_icon(if space || self.tools[0] == Tool::Pan {
                 egui::CursorIcon::Grab
+            } else if self.tools[0] == Tool::Zoom {
+                egui::CursorIcon::ZoomIn
+            } else if self.view.hover.is_none() {
+                egui::CursorIcon::Default
             } else if self.tools[0] == Tool::Move {
                 egui::CursorIcon::Move
             } else {
@@ -434,15 +496,16 @@ impl PixelForgeApp {
                     })
                     .or_else(|| self.opacity.map(Edit::SetOpacity))
                     .or_else(|| self.timeline.cel_opacity.map(Edit::SetCelOpacity));
-                let preview = edit
-                    .as_ref()
-                    .and_then(|edit| match self.editor.preview_edit(edit) {
-                        Ok(view) => Some(view),
-                        Err(error) => {
-                            self.status = error.to_string();
-                            None
-                        }
-                    });
+                let edit = edit.as_ref().or_else(|| self.structured_preview_ref());
+                let preview = edit.map(|edit| self.editor.preview_edit(edit));
+                let preview = match preview {
+                    Some(Ok(view)) => Some(view),
+                    Some(Err(error)) => {
+                        self.status = error.to_string();
+                        None
+                    }
+                    None => None,
+                };
                 let gesture_marquee = self.gesture.as_ref().and_then(|g| g.marquee());
                 let marquee = gesture_marquee.or_else(|| self.polygon_marquee());
                 let mask = marquee
@@ -505,6 +568,7 @@ impl PixelForgeApp {
                         egui::StrokeKind::Inside,
                     );
                 }
+                self.paint_structured_overlay(ui, transform);
             });
     }
 }

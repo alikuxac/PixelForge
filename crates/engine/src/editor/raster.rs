@@ -1,5 +1,6 @@
 use super::{Layer, RasterWork, validate_command_count};
-use crate::{Cel, Command, EngineError, Point, Selection, render_command, render_tiled_command};
+use crate::render::render_commands;
+use crate::{Cel, Command, EngineError, Point, Selection};
 
 pub(super) fn render_batch(
     layer: &Layer,
@@ -13,6 +14,9 @@ pub(super) fn render_batch(
     }
     if !layer.visible() {
         return Err(EngineError::HiddenLayer);
+    }
+    if !layer.content.is_raster() {
+        return Err(EngineError::WrongLayerType);
     }
     validate_command_count(commands.len())?;
     let cel = layer.cel();
@@ -30,9 +34,7 @@ pub(super) fn render_batch(
         sum.saturating_add(command.estimated_work(&result))
     });
     work.charge(visits.max(result.pixels.len() as u64))?;
-    for &command in commands {
-        render_command(&mut result, command, selection);
-    }
+    render_commands(&mut result, commands, selection, false, canvas);
     if expand
         && result.pixels.iter().enumerate().all(|(i, &pixel)| {
             pixel == [0; 4]
@@ -74,7 +76,13 @@ pub(super) fn render_tiled_batch(
     if !layer.visible() {
         return Err(EngineError::HiddenLayer);
     }
+    if !layer.content.is_raster() {
+        return Err(EngineError::WrongLayerType);
+    }
     validate_command_count(commands.len())?;
+    for command in commands {
+        command.validate()?;
+    }
     let cel = layer.cel();
     let [width, height] = canvas;
     let mut surface = Cel::new(width, height, Point::default())?;
@@ -90,9 +98,7 @@ pub(super) fn render_tiled_batch(
         sum.saturating_add(command.estimated_work(&surface))
     });
     work.charge(visits.max(surface.pixels.len() as u64))?;
-    for &command in commands {
-        render_tiled_command(&mut surface, command, selection);
-    }
+    render_commands(&mut surface, commands, selection, true, canvas);
     let mut result = cel.expanded_to_canvas(canvas)?;
     let start = result
         .index_of(Point::default())

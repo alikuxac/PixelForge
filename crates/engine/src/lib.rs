@@ -7,7 +7,9 @@ mod effects;
 mod font;
 mod project;
 mod render;
+mod scene3d;
 mod selection;
+mod tilemap;
 pub use command::Command;
 pub use editor::{
     Clipboard, Edit, EditPreview, EditSnapshot, EditTarget, Editor, Layer, PreparedBatch,
@@ -18,8 +20,69 @@ pub use effects::Effect;
 pub use font::{ADVANCE as FONT_ADVANCE, LINE_HEIGHT as FONT_LINE_HEIGHT};
 pub use project::{Frame, FrameCel, LayerInfo, Project, Tag};
 pub use render::line_points;
-pub(crate) use render::{render_command, render_tiled_command};
+pub use scene3d::{Camera3d, Primitive3d, Scene3d, Shape3d};
 pub use selection::{Combine, Selection, Transform};
+pub use tilemap::{Terrain, TerrainMode, TerrainSample, Tile, TileCell, Tilemap};
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum LayerContent {
+    #[default]
+    Raster,
+    Scene3d(Scene3d),
+    Tilemap(Tilemap),
+}
+
+impl LayerContent {
+    pub fn validate(&self, canvas: [u32; 2]) -> Result<(), EngineError> {
+        match self {
+            Self::Raster => Ok(()),
+            Self::Scene3d(scene) => scene.validate(),
+            Self::Tilemap(tilemap) => tilemap.validate(canvas),
+        }
+    }
+
+    pub fn render(&self, canvas: [u32; 2]) -> Result<Cel, EngineError> {
+        match self {
+            Self::Raster => Err(EngineError::WrongLayerType),
+            Self::Scene3d(scene) => scene.render(canvas),
+            Self::Tilemap(tilemap) => tilemap.render(canvas),
+        }
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Raster => 0,
+            Self::Scene3d(scene) => {
+                scene.objects.len() * size_of::<Shape3d>()
+                    + scene
+                        .objects
+                        .iter()
+                        .map(|object| object.name.len())
+                        .sum::<usize>()
+            }
+            Self::Tilemap(tilemap) => tilemap.heap_bytes(),
+        }
+    }
+
+    pub fn estimated_work(&self, canvas: [u32; 2]) -> Result<u64, EngineError> {
+        match self {
+            Self::Raster => Ok(0),
+            Self::Scene3d(scene) => scene.estimated_work(canvas),
+            Self::Tilemap(tilemap) => {
+                tilemap.validate(canvas)?;
+                Ok(u64::from(canvas[0]) * u64::from(canvas[1]))
+            }
+        }
+    }
+
+    pub fn is_raster(&self) -> bool {
+        matches!(self, Self::Raster)
+    }
+
+    pub(crate) fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
 
 pub type Rgba = [u8; 4];
 
@@ -73,6 +136,9 @@ pub enum EngineError {
     InvalidCrop,
     InvalidTransform,
     InvalidEffect,
+    InvalidScene3d,
+    InvalidTilemap,
+    WrongLayerType,
     InvalidLayer,
     LockedLayer,
     HiddenLayer,
@@ -123,6 +189,9 @@ impl fmt::Display for EngineError {
                 f.write_str("transform would produce an invalid selection or cel")
             }
             Self::InvalidEffect => f.write_str("effect parameter is out of range"),
+            Self::InvalidScene3d => f.write_str("3D scene parameters are invalid or exceed the scene limit"),
+            Self::InvalidTilemap => f.write_str("tilemap dimensions, cells, tiles or terrain properties are invalid"),
+            Self::WrongLayerType => f.write_str("this operation requires a compatible layer type; use RasterizeLayer before editing raster pixels"),
             Self::InvalidLayer => f.write_str("layer index is out of range"),
             Self::LockedLayer => f.write_str("unlock the layer first"),
             Self::HiddenLayer => f.write_str("show the layer first"),

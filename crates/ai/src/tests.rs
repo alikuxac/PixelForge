@@ -33,7 +33,7 @@ fn context_requires_opt_in_and_excludes_hidden_pixels_and_layer_names() {
     let palette = [[1, 2, 3, 4]];
     assert_eq!(
         make(&editor, None),
-        json!({"width":3,"height":1,"request":"edit this\nplease"})
+        json!({"width":3,"height":1,"request":"edit this\nplease","active_layer_kind":"raster"})
     );
     let data = make(&editor, Some(&palette));
     assert!(!data.to_string().contains("secret"));
@@ -79,7 +79,7 @@ fn malformed_excessive_or_invalid_edits_cannot_change_history() {
     }
     for op in [
         json!({"op":"run"}),
-        json!({"op":"pixel","x":0,"y":0,"color":"#00é22"}),
+        json!({"op":"pixel","x":0,"y":0,"color":"#00\u{c3}\u{a9}22"}),
         json!({"op":"fill","x":-1,"y":0,"color":"#000000"}),
         json!({"op":"move","dx":i32::MIN,"dy":1}),
         json!({"op":"duration","ms":0}),

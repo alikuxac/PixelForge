@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use crate::{models::Model, protocol::Effort};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -167,12 +168,151 @@ fn is_executable(path: &Path) -> bool {
 
 /// Run an agent and return its single JSON proposal text.
 pub async fn generate(config: &AgentConfig, prompt: &str, schema: &Value) -> Result<String> {
+    generate_with_options(config, prompt, schema, None, Effort::Off).await
+}
+
+pub async fn generate_with_options(
+    config: &AgentConfig,
+    prompt: &str,
+    schema: &Value,
+    model: Option<&str>,
+    effort: Effort,
+) -> Result<String> {
     config.validate()?;
     let prompt = prompt_with_schema(prompt, schema);
     match config.transport {
-        AgentTransport::Cli => generate_cli(config, &prompt).await,
-        AgentTransport::Acp => generate_acp(config, &prompt).await,
+        AgentTransport::Cli => generate_cli(&cli_options(config, model, effort)?, &prompt).await,
+        AgentTransport::Acp => generate_acp(config, &prompt, model, effort).await,
     }
+}
+
+fn cli_options(config: &AgentConfig, model: Option<&str>, effort: Effort) -> Result<AgentConfig> {
+    let mut config = config.clone();
+    let model = model.filter(|model| !model.is_empty());
+    ensure!(
+        model.is_none() || config.args.iter().any(|arg| arg.contains("{model}")),
+        "This CLI needs a {{model}} placeholder in its arguments to select a model."
+    );
+    ensure!(
+        effort == Effort::Off || config.args.iter().any(|arg| arg.contains("{effort}")),
+        "This CLI needs an {{effort}} placeholder in its arguments to select effort."
+    );
+    for arg in &mut config.args {
+        if arg.contains("{model}") {
+            *arg = arg.replace(
+                "{model}",
+                model.context("Select a model for the CLI argument placeholder.")?,
+            );
+        }
+        if arg.contains("{effort}") {
+            ensure!(
+                effort != Effort::Off,
+                "Select effort for the CLI argument placeholder."
+            );
+            *arg = arg.replace("{effort}", effort.label());
+        }
+    }
+    config.validate()?;
+    Ok(config)
+}
+
+/// Discover models advertised by an ACP session, without sending artwork.
+pub async fn list_models(config: &AgentConfig, model: Option<&str>) -> Result<Vec<Model>> {
+    config.validate()?;
+    ensure!(
+        config.transport == AgentTransport::Acp,
+        "Generic CLI agents do not expose a model catalog. Use the CLI's documented model argument."
+    );
+    let mut child = spawn(config).await?;
+    let mut rpc = AcpRpc {
+        reader: BufReader::new(
+            child
+                .stdout
+                .take()
+                .context("Agent output pipe is unavailable.")?,
+        ),
+        writer: child
+            .stdin
+            .take()
+            .context("Agent input pipe is unavailable.")?,
+        bytes: 0,
+    };
+    let cwd = absolute_cwd(config)?;
+    let result = timeout(Duration::from_secs(30), async {
+        let mut session = rpc.new_session(&cwd).await?;
+        rpc.configure(&mut session, model, Effort::Off).await?;
+        Ok::<_, anyhow::Error>(session_models(&session))
+    })
+    .await;
+    drop(rpc);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    result.context("Agent model discovery timed out.")?
+}
+
+fn absolute_cwd(config: &AgentConfig) -> Result<PathBuf> {
+    let cwd = config.cwd.clone().unwrap_or(std::env::current_dir()?);
+    std::fs::canonicalize(cwd).context("The agent working directory does not exist.")
+}
+
+fn config_option<'a>(session: &'a Value, category: &str) -> Option<&'a Value> {
+    session["configOptions"].as_array()?.iter().find(|option| {
+        option["type"] == "select" && (option["category"] == category || option["id"] == category)
+    })
+}
+
+fn option_values(option: &Value) -> Vec<&Value> {
+    let Some(options) = option["options"].as_array() else {
+        return Vec::new();
+    };
+    options
+        .iter()
+        .flat_map(|value| {
+            value["options"]
+                .as_array()
+                .map_or_else(|| vec![value], |group| group.iter().collect())
+        })
+        .collect()
+}
+
+fn session_models(session: &Value) -> Vec<Model> {
+    let effort = config_option(session, "thought_level");
+    let levels: Vec<_> = effort
+        .map(option_values)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|value| value["value"].as_str())
+        .filter_map(|value| Effort::parse(value).ok())
+        .collect();
+    let selected = config_option(session, "model")
+        .and_then(|option| option["currentValue"].as_str())
+        .or_else(|| session["models"]["currentModelId"].as_str());
+    let entries = config_option(session, "model")
+        .map(option_values)
+        .or_else(|| {
+            session["models"]["availableModels"]
+                .as_array()
+                .map(|entries| entries.iter().collect())
+        })
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .take(4096)
+        .filter_map(|entry| {
+            let id = entry["value"]
+                .as_str()
+                .or_else(|| entry["modelId"].as_str())?;
+            if id.is_empty() || id.len() > 256 || id.contains(char::is_control) {
+                return None;
+            }
+            Some(Model {
+                id: id.into(),
+                name: entry["name"].as_str().unwrap_or(id).into(),
+                description: entry["description"].as_str().unwrap_or_default().into(),
+                efforts: (selected == Some(id)).then(|| levels.clone()),
+            })
+        })
+        .collect()
 }
 
 fn prompt_with_schema(prompt: &str, schema: &Value) -> String {
@@ -265,7 +405,12 @@ async fn generate_cli(config: &AgentConfig, prompt: &str) -> Result<String> {
     extract_json(&output)
 }
 
-async fn generate_acp(config: &AgentConfig, prompt: &str) -> Result<String> {
+async fn generate_acp(
+    config: &AgentConfig,
+    prompt: &str,
+    model: Option<&str>,
+    effort: Effort,
+) -> Result<String> {
     let mut child = spawn(config).await?;
     let stdin = child
         .stdin
@@ -280,11 +425,8 @@ async fn generate_acp(config: &AgentConfig, prompt: &str) -> Result<String> {
         writer: stdin,
         bytes: 0,
     };
-    let cwd = config
-        .cwd
-        .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let text = match timeout(PROCESS_TIMEOUT, rpc.propose(&cwd, prompt)).await {
+    let cwd = absolute_cwd(config)?;
+    let text = match timeout(PROCESS_TIMEOUT, rpc.propose(&cwd, prompt, model, effort)).await {
         Ok(Ok(text)) => text,
         Ok(Err(error)) => {
             drop(rpc);
@@ -327,7 +469,11 @@ where
 
     async fn next(&mut self) -> Result<Value> {
         let mut line = Vec::new();
-        let size = self.reader.read_until(b'\n', &mut line).await?;
+        let remaining = MAX_OUTPUT_BYTES.saturating_sub(self.bytes);
+        let size = (&mut self.reader)
+            .take((remaining + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .await?;
         ensure!(size != 0, "The agent closed the ACP stream early.");
         self.bytes = self.bytes.saturating_add(size);
         ensure!(
@@ -360,7 +506,7 @@ where
         }
     }
 
-    async fn propose(&mut self, cwd: &Path, prompt: &str) -> Result<String> {
+    async fn new_session(&mut self, cwd: &Path) -> Result<Value> {
         self.call(
             1,
             "initialize",
@@ -371,9 +517,90 @@ where
             }),
         )
         .await?;
-        let session = self
-            .call(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
-            .await?;
+        self.call(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+            .await
+    }
+
+    async fn configure(
+        &mut self,
+        session: &mut Value,
+        model: Option<&str>,
+        effort: Effort,
+    ) -> Result<()> {
+        let session_id = session["sessionId"]
+            .as_str()
+            .or_else(|| session["session"]["id"].as_str())
+            .context("ACP did not return a session ID.")?
+            .to_owned();
+        for (id, category, value) in [
+            (10, "model", model.filter(|model| !model.is_empty())),
+            (
+                11,
+                "thought_level",
+                (effort != Effort::Off).then(|| effort.label()),
+            ),
+        ] {
+            let Some(value) = value else { continue };
+            if let Some(option) = config_option(session, category) {
+                ensure!(
+                    option_values(option)
+                        .iter()
+                        .any(|option| option["value"] == value),
+                    "The agent does not support the selected {category}: {value}."
+                );
+                let config_id = option["id"]
+                    .as_str()
+                    .context("Invalid ACP config option.")?
+                    .to_owned();
+                let result = self
+                    .call(
+                        id,
+                        "session/set_config_option",
+                        json!({"sessionId":session_id, "configId":config_id, "value":value}),
+                    )
+                    .await?;
+                ensure!(
+                    result["configOptions"].is_array(),
+                    "The agent did not confirm its selected options."
+                );
+                session["configOptions"] = result["configOptions"].clone();
+                ensure!(
+                    config_option(session, category)
+                        .is_some_and(|option| option["currentValue"] == value),
+                    "The agent did not apply the selected {category}."
+                );
+            } else if category == "model" && session["models"]["availableModels"].is_array() {
+                ensure!(
+                    session_models(session)
+                        .iter()
+                        .any(|model| model.id == value),
+                    "The agent does not offer that model."
+                );
+                self.call(
+                    id,
+                    "session/set_model",
+                    json!({"sessionId":session_id, "modelId":value}),
+                )
+                .await?;
+                session["models"]["currentModelId"] = json!(value);
+            } else {
+                bail!(
+                    "The agent does not expose a {category} selector. Use default or configure the agent itself."
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn propose(
+        &mut self,
+        cwd: &Path,
+        prompt: &str,
+        model: Option<&str>,
+        effort: Effort,
+    ) -> Result<String> {
+        let mut session = self.new_session(cwd).await?;
+        self.configure(&mut session, model, effort).await?;
         let session_id = session["sessionId"]
             .as_str()
             .or_else(|| session["session"]["id"].as_str())

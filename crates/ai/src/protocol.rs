@@ -68,10 +68,12 @@ impl Protocol {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
+    #[default]
     Off,
+    None,
     Minimal,
     Low,
     Medium,
@@ -81,8 +83,9 @@ pub enum Effort {
 }
 
 impl Effort {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Off,
+        Self::None,
         Self::Minimal,
         Self::Low,
         Self::Medium,
@@ -94,6 +97,7 @@ impl Effort {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "default",
+            Self::None => "none",
             Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
@@ -105,7 +109,8 @@ impl Effort {
 
     pub fn parse(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "default" => Ok(Self::Off),
+            "off" | "default" => Ok(Self::Off),
+            "none" => Ok(Self::None),
             "minimal" => Ok(Self::Minimal),
             "low" => Ok(Self::Low),
             "medium" => Ok(Self::Medium),

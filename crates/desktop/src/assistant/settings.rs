@@ -2,7 +2,7 @@ use super::{Job, profiles};
 use eframe::egui::{self, Button, ScrollArea, TextEdit, Ui};
 use pixelforge_ai::agents::{self, AgentConfig, AgentTransport};
 use pixelforge_ai::protocol::{Effort, Protocol};
-use pixelforge_ai::{credentials, providers, store};
+use pixelforge_ai::{codex, credentials, providers, store};
 use serde_json::json;
 use std::path::PathBuf;
 use tokio::runtime::Runtime;
@@ -30,14 +30,34 @@ impl super::Settings {
         ctx: &egui::Context,
         runtime: &mut Option<Runtime>,
     ) -> Result<(), String> {
-        let root = providers::normalize_base_url(&self.base_url).map_err(|e| e.to_string())?;
-        let protocol = self.protocol;
-        self.listing = Some(Job::start(runtime, ctx, async move {
-            let key = credentials::load(&root).map_err(|e| e.to_string())?;
-            providers::list_models(&root, protocol, key.as_deref())
-                .await
-                .map_err(|e| e.to_string())
-        })?);
+        self.listing = None;
+        self.models.clear();
+        let job = if self.agent_transport.is_some() {
+            let config = self.agent_config()?;
+            let model = self.selected_model();
+            Job::start(runtime, ctx, async move {
+                agents::list_models(&config, model.as_deref())
+                    .await
+                    .map_err(|error| error.to_string())
+            })?
+        } else if !self.compatible {
+            Job::start(runtime, ctx, async {
+                codex::list_models()
+                    .await
+                    .map_err(|error| error.to_string())
+            })?
+        } else {
+            let root = providers::normalize_base_url(&self.base_url).map_err(|e| e.to_string())?;
+            let protocol = self.protocol;
+            Job::start(runtime, ctx, async move {
+                let key = credentials::load(&root).map_err(|e| e.to_string())?;
+                providers::list_models(&root, protocol, key.as_deref())
+                    .await
+                    .map(|models| models.into_iter().map(Into::into).collect())
+                    .map_err(|e| e.to_string())
+            })?
+        };
+        self.listing = Some(job);
         self.notice.clear();
         Ok(())
     }
@@ -51,7 +71,12 @@ impl super::Settings {
         match result {
             Ok(models) => {
                 self.models = models;
-                self.notice.clear();
+                self.notice = if self.models.is_empty() {
+                    "The provider returned no models. You can enter a model manually.".into()
+                } else {
+                    String::new()
+                };
+                self.normalize_effort();
             }
             Err(error) => {
                 self.models.clear();
@@ -104,10 +129,18 @@ impl super::Settings {
             }
         };
         self.agent_test_status = "Starting agent...".into();
+        let model = self.selected_model();
+        let effort = self.effort;
         self.agent_test = match Job::start(runtime, ctx, async move {
-            agents::generate(&config, "Reply with an empty JSON object.", &json!({}))
-                .await
-                .map_err(|error| error.to_string())
+            agents::generate_with_options(
+                &config,
+                "Reply with an empty JSON object.",
+                &json!({}),
+                model.as_deref(),
+                effort,
+            )
+            .await
+            .map_err(|error| error.to_string())
         }) {
             Ok(job) => Some(job),
             Err(error) => {
@@ -118,11 +151,30 @@ impl super::Settings {
     }
 
     pub(super) fn provider(&self) -> Result<pixelforge_ai::Provider, String> {
+        if self.model.len() > 256 || self.model.contains(char::is_control) {
+            return Err("Enter a valid model name of up to 256 characters.".into());
+        }
+        if !self.available_efforts().contains(&self.effort) {
+            return Err("The selected effort is unavailable for this model or protocol.".into());
+        }
+        if let Some(model) = self.models.iter().find(|model| model.id == self.model)
+            && !model.supports(self.effort)
+        {
+            return Err(
+                "The selected model does not support that effort. Choose an available effort."
+                    .into(),
+            );
+        }
         if self.agent_transport.is_some() {
-            return Ok(pixelforge_ai::Provider::Agent(self.agent_config()?));
+            return Ok(pixelforge_ai::Provider::Agent {
+                config: self.agent_config()?,
+                model: self.selected_model(),
+                effort: self.effort,
+            });
         }
         if !self.compatible {
             return Ok(pixelforge_ai::Provider::Codex {
+                model: self.selected_model(),
                 effort: self.effort,
             });
         }
@@ -141,13 +193,30 @@ impl super::Settings {
     pub(super) fn model_picker(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         egui::ComboBox::from_id_salt("provider-models")
-            .selected_text(format!("Choose model ({})", self.models.len()))
+            .selected_text(if self.model.is_empty() {
+                if self.compatible {
+                    format!("Choose model ({})", self.models.len())
+                } else {
+                    "Provider default".into()
+                }
+            } else {
+                self.model.clone()
+            })
             .width(width)
             .height(208.)
             .truncate()
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 ui.set_max_width((width - 12.).max(80.));
+                if !self.compatible
+                    && ui
+                        .selectable_label(self.model.is_empty(), "Provider default")
+                        .clicked()
+                {
+                    self.model.clear();
+                    self.effort = Effort::Off;
+                    ui.close();
+                }
                 let mut list = ScrollArea::vertical()
                     .id_salt("model-results")
                     .max_height(160.);
@@ -168,7 +237,9 @@ impl super::Settings {
                     .models
                     .iter()
                     .filter(|model| {
-                        filter.is_empty() || model.to_ascii_lowercase().contains(&filter)
+                        filter.is_empty()
+                            || model.id.to_ascii_lowercase().contains(&filter)
+                            || model.name.to_ascii_lowercase().contains(&filter)
                     })
                     .collect();
                 if matches.is_empty() {
@@ -176,33 +247,36 @@ impl super::Settings {
                     return;
                 }
                 let height = ui.spacing().interact_size.y;
+                let mut selected = None;
                 list.show_rows(ui, height, matches.len(), |ui, rows| {
                     for &model in &matches[rows] {
                         if ui
                             .add_sized(
                                 [ui.available_width(), height],
-                                Button::selectable(&self.model == model, model).truncate(),
+                                Button::selectable(self.model == model.id, &model.name).truncate(),
                             )
-                            .on_hover_text(model)
+                            .on_hover_text(format!("{}\n{}", model.id, model.description))
                             .clicked()
                         {
-                            self.model.clone_from(model);
-                            self.model_filter.clear();
-                            self.connection.status.clear();
+                            selected = Some(model.id.clone());
                             ui.close();
                         }
                     }
                 });
+                if let Some(model) = selected {
+                    self.choose_model(model);
+                }
             });
     }
 
-    fn effort_picker(&mut self, ui: &mut Ui) {
+    pub(super) fn effort_picker(&mut self, ui: &mut Ui) {
+        let efforts = self.available_efforts();
         ui.horizontal(|ui| {
             ui.strong("Effort");
             egui::ComboBox::from_id_salt("provider-effort")
                 .selected_text(self.effort.label())
                 .show_ui(ui, |ui| {
-                    for effort in Effort::ALL {
+                    for effort in efforts {
                         ui.selectable_value(&mut self.effort, effort, effort.label());
                     }
                 });
@@ -244,6 +318,8 @@ impl super::Settings {
         }
         self.compatible = compatible;
         self.agent_transport = transport;
+        self.model.clear();
+        self.effort = Effort::Off;
         if transport.is_some() && self.agent_candidates.is_empty() {
             self.agent_candidates = pixelforge_ai::profiles::discover_agents();
         }
@@ -260,6 +336,7 @@ impl super::Settings {
                 candidate.command == self.agent_command
                     && candidate.transport == self.agent_transport.unwrap_or(AgentTransport::Acp)
             });
+            let mut changed = false;
             egui::ComboBox::from_id_salt("agent-command-candidates")
                 .selected_text(selected.map_or_else(
                     || "Choose detected agent".into(),
@@ -280,10 +357,16 @@ impl super::Settings {
                                 .map(|path| path.display().to_string())
                                 .unwrap_or_default();
                             self.agent_test_status.clear();
+                            changed = true;
                             ui.close();
                         }
                     }
                 });
+            if changed {
+                self.reset_connection();
+                self.model.clear();
+                self.effort = Effort::Off;
+            }
         }
         if ui
             .add(
@@ -294,32 +377,55 @@ impl super::Settings {
             )
             .changed()
         {
-            self.agent_test_status.clear();
+            self.reset_connection();
+            self.model.clear();
+            self.effort = Effort::Off;
         }
         ui.horizontal(|ui| {
             ui.strong("Transport");
             for transport in [AgentTransport::Acp, AgentTransport::Cli] {
-                ui.radio_value(
-                    &mut self.agent_transport,
-                    Some(transport),
-                    transport.label(),
-                );
+                if ui
+                    .radio_value(
+                        &mut self.agent_transport,
+                        Some(transport),
+                        transport.label(),
+                    )
+                    .changed()
+                {
+                    self.reset_connection();
+                    self.model.clear();
+                    self.effort = Effort::Off;
+                }
             }
         });
         ui.label("Arguments (one per line)");
-        ui.add(
-            TextEdit::multiline(&mut self.agent_args)
-                .desired_width(f32::INFINITY)
-                .desired_rows(2)
-                .char_limit(8192),
-        );
+        if ui
+            .add(
+                TextEdit::multiline(&mut self.agent_args)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2)
+                    .char_limit(8192),
+            )
+            .changed()
+        {
+            self.reset_connection();
+        }
         ui.label("Working directory (optional)");
-        ui.add(
-            TextEdit::singleline(&mut self.agent_cwd)
-                .desired_width(f32::INFINITY)
-                .char_limit(4096)
-                .hint_text("Current directory"),
-        );
+        if ui
+            .add(
+                TextEdit::singleline(&mut self.agent_cwd)
+                    .desired_width(f32::INFINITY)
+                    .char_limit(4096)
+                    .hint_text("Current directory"),
+            )
+            .changed()
+        {
+            self.reset_connection();
+        }
+        self.model_controls(ui, runtime, false);
+        if self.agent_transport == Some(AgentTransport::Cli) {
+            ui.small("CLI agents use their own model list. Add {model} and {effort} placeholders to the documented CLI arguments to use these selectors. Each argument stays separate.");
+        }
         ui.horizontal(|ui| {
             let running = self.agent_test.is_some();
             if ui
@@ -383,7 +489,7 @@ impl super::Settings {
             if ui
                 .selectable_label(
                     !self.compatible && self.agent_transport.is_none(),
-                    "Codex CLI · config.toml",
+                    "Codex CLI \u{b7} config.toml",
                 )
                 .clicked()
             {
@@ -423,11 +529,11 @@ impl super::Settings {
             return;
         }
         if !self.compatible {
-            ui.small("Each request uses the provider, model and credentials configured in Codex. No separate PixelForge key is needed.");
+            ui.small("Uses your active Codex provider and login. Load its model list and choose model and effort here.");
             ui.small(
-                "Keep the Codex CLI on PATH. Change your defaults in the Codex config.toml file.",
+                "Keep Codex CLI on PATH. Provider default preserves the model configured in Codex.",
             );
-            self.effort_picker(ui);
+            self.model_controls(ui, runtime, false);
             self.save_button(ui);
             self.connection_ui(ui);
             return;
@@ -445,7 +551,7 @@ impl super::Settings {
             self.reset_connection();
         }
         ui.small("Include /v1 if needed. Use HTTPS or a local loopback address.");
-        ui.label("API key · optional");
+        ui.label("API key \u{b7} optional");
         TextEdit::singleline(&mut self.key_input)
             .id_salt("provider-key")
             .password(true)
@@ -483,40 +589,7 @@ impl super::Settings {
                 };
             }
         });
-        ui.horizontal(|ui| {
-            ui.strong("Model");
-            if self.listing.is_some() {
-                ui.spinner();
-                if ui.button("Cancel").clicked() {
-                    self.listing = None;
-                }
-            } else {
-                let label = if self.models.is_empty() { "Connect" } else { "Refresh" };
-                if ui.add_enabled(self.key_input.trim().is_empty(), Button::new(label))
-                    .on_hover_text("Fetch models using the saved key for this URL. No artwork or prompt is sent.")
-                    .on_disabled_hover_text("Save or clear the typed key first.")
-                    .clicked()
-                    && let Err(error) = self.connect(ui.ctx(), runtime)
-                {
-                    self.notice = error;
-                }
-            }
-        });
-        if !self.models.is_empty() {
-            self.model_picker(ui);
-        }
-        if ui
-            .add(
-                TextEdit::singleline(&mut self.model)
-                    .desired_width(f32::INFINITY)
-                    .char_limit(256)
-                    .hint_text("Enter a model name"),
-            )
-            .changed()
-        {
-            self.connection.status.clear();
-        }
-        self.effort_picker(ui);
+        self.model_controls(ui, runtime, false);
         self.save_button(ui);
         if !self.notice.is_empty() {
             ui.small(&self.notice);

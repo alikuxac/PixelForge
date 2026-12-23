@@ -83,17 +83,19 @@ impl Assistant {
                 if model.chars().count() > 256 || model.contains(char::is_whitespace) {
                     return Some("Enter a single model name without spaces.".into());
                 }
-                self.settings.model = model.to_owned();
-                self.settings.connection.status.clear();
+                self.settings.choose_model(model.to_owned());
                 Some(format!("Model set to {model}."))
             }
             Command::Effort(effort) => {
+                if !self.settings.available_efforts().contains(&effort) {
+                    return Some("That effort is unavailable for this model. Load models and choose an available effort.".into());
+                }
                 self.settings.effort = effort;
                 Some(format!("Effort set to {}.", effort.label()))
             }
             Command::Protocol(protocol) => {
                 self.settings.protocol = protocol;
-                self.settings.connection.status.clear();
+                self.settings.reset_connection();
                 Some(format!("Protocol set to {}.", protocol.label()))
             }
             Command::History => {

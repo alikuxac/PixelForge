@@ -99,7 +99,16 @@ fn visible_pixel_range(
     first..after_last
 }
 
-pub fn upload_cel(ui: &mut Ui, mut texture: Option<TextureHandle>, cel: &Cel) -> TextureHandle {
+pub fn upload_cel(ui: &mut Ui, texture: Option<TextureHandle>, cel: &Cel) -> TextureHandle {
+    upload_cel_with_options(ui, texture, cel, TextureOptions::NEAREST)
+}
+
+pub fn upload_cel_with_options(
+    ui: &mut Ui,
+    mut texture: Option<TextureHandle>,
+    cel: &Cel,
+    options: TextureOptions,
+) -> TextureHandle {
     let rgba = cel
         .pixels()
         .iter()
@@ -108,12 +117,9 @@ pub fn upload_cel(ui: &mut Ui, mut texture: Option<TextureHandle>, cel: &Cel) ->
     let image =
         ColorImage::from_rgba_unmultiplied([cel.width() as usize, cel.height() as usize], &rgba);
     if let Some(t) = texture.as_mut() {
-        t.set(image, TextureOptions::NEAREST);
+        t.set(image, options);
     } else {
-        texture = Some(
-            ui.ctx()
-                .load_texture("pixelforge-cel", image, TextureOptions::NEAREST),
-        );
+        texture = Some(ui.ctx().load_texture("pixelforge-cel", image, options));
     }
     texture.expect("texture is initialized")
 }
@@ -164,6 +170,7 @@ pub fn paint_canvas_at(
     );
 }
 
+/// Paint repeats with a texture uploaded using `TextureWrapMode::Repeat`.
 pub fn paint_tile_repeats(ui: &Ui, texture: &TextureHandle, transform: CanvasTransform) {
     if !transform.valid_scale() {
         return;
@@ -172,29 +179,47 @@ pub fn paint_tile_repeats(ui: &Ui, texture: &TextureHandle, transform: CanvasTra
         rect, clip_rect, ..
     } = transform;
     let painter = ui.painter().with_clip_rect(clip_rect);
-    let visible = rect.intersect(clip_rect);
+    let visible = painter.clip_rect();
     if !visible.is_positive() || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let first_x = ((visible.min.x - rect.min.x) / rect.width()).floor() as i32;
-    let last_x = ((visible.max.x - rect.min.x) / rect.width()).ceil() as i32;
-    let first_y = ((visible.min.y - rect.min.y) / rect.height()).floor() as i32;
-    let last_y = ((visible.max.y - rect.min.y) / rect.height()).ceil() as i32;
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    for ty in first_y..last_y {
-        for tx in first_x..last_x {
-            if tx == 0 && ty == 0 {
-                continue;
-            }
-            let dest = rect.translate(Vec2::new(
-                tx as f32 * rect.width(),
-                ty as f32 * rect.height(),
-            ));
-            if dest.intersects(visible) {
-                painter.image(texture.id(), dest, uv, egui::Color32::from_white_alpha(200));
-            }
+    let paint = |dest: Rect| {
+        if dest.is_positive() {
+            let uv_at = |p: Pos2| {
+                let offset = (p - rect.min) / rect.size();
+                Pos2::new(offset.x, offset.y)
+            };
+            painter.image(
+                texture.id(),
+                dest,
+                Rect::from_min_max(uv_at(dest.min), uv_at(dest.max)),
+                egui::Color32::from_white_alpha(200),
+            );
         }
+    };
+    let main = rect.intersect(visible);
+    if !main.is_positive() {
+        paint(visible);
+        return;
     }
+    // Four strips exclude the main canvas, with constant work even for a
+    // one-pixel tile zoomed out across a large viewport.
+    paint(Rect::from_min_max(
+        visible.min,
+        Pos2::new(main.min.x, visible.max.y),
+    ));
+    paint(Rect::from_min_max(
+        Pos2::new(main.max.x, visible.min.y),
+        visible.max,
+    ));
+    paint(Rect::from_min_max(
+        Pos2::new(main.min.x, visible.min.y),
+        main.right_top(),
+    ));
+    paint(Rect::from_min_max(
+        main.left_bottom(),
+        Pos2::new(main.max.x, visible.max.y),
+    ));
 }
 
 fn paint_canvas_content(
